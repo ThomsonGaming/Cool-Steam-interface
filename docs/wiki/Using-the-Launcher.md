@@ -37,6 +37,31 @@ Open one by selecting a game in the Library or Search, pressing **X / □** (or 
 - **Information:** developer, publisher, release date, size, playtime, last played, install folder and app ID.
 - **Buttons:** **Play** (or **Install** for games you don't have installed), **Open in Steam**, **Store page**, **Community**, **Verify files** and **Uninstall**. Steam asks you to confirm before uninstalling.
 
+## Store
+
+- Open the **Store** tab (or the 🛍 icon) to browse **Specials**, **Top sellers**, **New releases** and **Coming soon**. Prices come from Steam in your region and currency.
+- **Search the store** works like library search, with the on-screen keyboard or a real keyboard.
+- Games you already own say **In library** and open their normal page.
+- A store page shows the price (and any discount), description and screenshots. **Buy in Steam** (or **Get it free** / **Wishlist in Steam**) opens the game in the Steam client, where you finish the purchase. The launcher never sees payment details.
+
+## Friends
+
+Signed in with Steam, Home shows **Friends online**. Select a friend to:
+- **Join game**: shown when their game is open to join (a joinable lobby or server). Steam starts the game and joins them. If you don't own the game, Steam shows its store page.
+- **Message**: opens a Steam chat.
+- **View profile**: opens their profile in Steam.
+
+**Friend alerts** say when friends come online or start a game. Turn them on or off in **Account**, along with **Alerts while playing**, which shows Windows notifications while the launcher is in the background (off by default).
+
+## Achievements
+
+- On a game page, **View all achievements** lists every achievement:
+  - its icon (grey while locked)
+  - its unlock date
+  - how rare it is: the share of all players who have it, from **Ultra rare** to **Common**
+- Filter by **All / Unlocked / Locked**, and sort by **Rarest**, **Recent** or **Name**. Hidden achievements stay secret until you unlock them.
+- The launcher has its own achievements too, such as **Press Start**, **Couch Mode**, **Squad Up** and **Window Shopper**. Find them under **Launcher achievements** in the Guide / Control center. They're saved on your PC.
+
 ## Guide and Control center
 
 | Guide (Nexus) | Control center (Pulse) |

@@ -22,11 +22,13 @@ Delete the folder to remove everything. See [[Troubleshooting]].
 |---|---|---|
 | `steamcommunity.com` | you choose **Sign in with Steam** | the standard OpenID sign-in, which happens in your web browser; the launcher then asks Steam to confirm the result |
 | `api.steampowered.com` | you're signed in with a key | your Steam ID and key, to read your profile, owned games, friends and achievements |
-| `store.steampowered.com` | you open a game page | the game's app ID, to read its store description and screenshots |
+| `store.steampowered.com` | you open a game page or the Store tab | the game's app ID or your store search text, to read store details, prices and lists |
 | Steam's image servers | a game has no cached art | the game's app ID, to download its cover |
 | `raw.githubusercontent.com` / `github.com` | update checks | nothing personal; it downloads the version file and, if you choose, the new setup file |
 
-There are **no analytics, no tracking and no accounts of our own**.
+There are **no analytics, no tracking and no accounts of our own**. The launcher never handles payments: buying always happens in the Steam client.
+
+Friend alerts check your friends list about once a minute while you're signed in.
 
 ## Safety measures
 

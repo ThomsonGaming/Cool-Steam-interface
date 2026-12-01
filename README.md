@@ -30,6 +30,9 @@ A console-style launcher for your **Steam library on PC**, with two looks you ca
 Both styles include:
 
 - **Search**: type on your keyboard or use the on-screen keyboard with a controller. Initials work too, like `rdr2` or `gtav`.
+- **Store**: browse Specials, Top sellers, New releases and Coming soon, or search the Steam store, with prices in your currency. **Buy in Steam** opens the game in Steam to finish the purchase; the launcher never handles payment.
+- **Friends**: see who's online and what they're playing, get an alert when friends come online or start a game, and **Join game** when their game is open to join (needs [Sign in with Steam](#sign-in-with-steam-optional)).
+- **Achievements**: every achievement for a game, with unlocked/locked filters and how rare each one is, plus the launcher's own achievements in the Guide.
 - **Game details pages**: description, genres, Metacritic score and screenshots from the Steam store, plus Play, Open in Steam, Store page, Community, Verify files and Uninstall (Steam asks you to confirm before uninstalling).
 
 It reads the games you have installed in Steam, uses the artwork Steam already downloaded (falling back to Steam's image servers), and starts games through Steam, so Steam Input, overlays, achievements and cloud saves all keep working.
