@@ -1,8 +1,8 @@
 {
-  "version": "0.1.0-beta.2",
-  "url": "https://raw.githubusercontent.com/ThomsonGaming/Cool-Steam-interface/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.2.exe",
-  "sha256": "b7c5a6aa27971b51f7008e4d257d10f7dbe6e4387594667c2f7c387dcd27ac83",
-  "size": 85046406,
-  "notes": "Sign in with Steam: your real profile, all owned games with Install buttons, playtime, friends online and achievements.\nAutomatic update checks.\nController fixes: the launcher ignores the controller while a game is in front, and button prompts match your controller.\nFaster large libraries, clearer messages when store info can't load, and LB/RB fixes.",
+  "version": "0.1.0-beta.3",
+  "url": "https://raw.githubusercontent.com/ThomsonGaming/Cool-Steam-interface/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.3.exe",
+  "sha256": "5fb5ab7e7b1201c4f409943db40804be38c52a2878930c880df813b48564df8a",
+  "size": 85022018,
+  "notes": "Fixes high memory use that could make games crash with \"Ran out of memory\" while the launcher was open.\nThe launcher now uses small thumbnails for game tiles and frees its memory while a game is in front.",
   "published": "2026-12-01"
 }

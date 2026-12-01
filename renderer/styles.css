@@ -100,8 +100,8 @@ body.pad-ps .glyph.pad.g-y { background: #31c48d; }
 .chip { padding: 10px 20px; border-radius: 999px; background: var(--glass); font-size: 15px; transition: background 0.15s, box-shadow 0.15s, transform 0.15s; }
 .chip.active { background: #fff; color: #0b1230; }
 .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 18px; }
-.lib-tile { display: flex; flex-direction: column; gap: 10px; }
-.lib-box { position: relative; overflow: hidden; transition: transform 0.18s, box-shadow 0.18s; background: #1a1f30; }
+.lib-tile { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; }
+.lib-box { width: 100%; position: relative; overflow: hidden; transition: transform 0.18s, box-shadow 0.18s; background: #1a1f30; }
 .lib-art { width: 100%; height: 100%; object-fit: cover; display: block; }
 .lib-name { font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lib-tile.focused .lib-name { color: #fff; }

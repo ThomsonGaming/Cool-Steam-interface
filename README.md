@@ -7,6 +7,26 @@ A console-style launcher for your **Steam library on PC**, with two looks you ca
 | **Pulse** | PlayStation 5 home screen | Deep-blue backdrop that becomes the selected game's art, a row of square game icons (the selected one grows and shows its name), a big title with a white **Play** pill, and a **Control center** that slides up from the bottom. |
 | **Nexus** | Xbox dashboard | Dark, flat tiles with green accents, a large **Jump back in** tile, a **My games & apps** tile, and a **Guide** that slides in from the left. |
 
+## Screenshots
+
+**Pulse** home: the selected game's art fills the screen, with friends online below.
+
+![Pulse home screen](docs/screenshots/pulse-home.jpg)
+
+**Nexus** home: Jump back in, friends online, Steam shortcuts and recently played.
+
+![Nexus home screen](docs/screenshots/nexus-home.jpg)
+
+| Game details with achievements | Library: installed and owned games |
+|---|---|
+| ![Game details page](docs/screenshots/nexus-details.jpg) | ![Game library](docs/screenshots/pulse-library.jpg) |
+| **Search with on-screen keyboard** | **Guide (Nexus)** |
+| ![Search](docs/screenshots/nexus-search.jpg) | ![Guide](docs/screenshots/nexus-guide.jpg) |
+| **Control center (Pulse)** | |
+| ![Control center](docs/screenshots/pulse-control-center.jpg) | |
+
+<sub>Screenshots use demo data: the games, cover art, friends and achievements are made up, and Steam's servers were simulated. With your own account you'll see your real library and Steam's artwork.</sub>
+
 Both styles include:
 
 - **Search**: type on your keyboard or use the on-screen keyboard with a controller. Initials work too, like `rdr2` or `gtav`.
@@ -27,14 +47,14 @@ Manage it from your avatar in the top bar, or **Account** in the Guide / Control
 
 ## Download (Windows)
 
-**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.2.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.2.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
+**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.3.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.3.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install. Older test builds stay in the git history.
 
 Builds may also appear on the [Releases page](https://github.com/ThomsonGaming/Cool-Steam-interface/releases):
 
 - **`Cool-Steam-Interface-Setup-<version>.exe`**: installer. Installs for your user only (no admin prompt), adds Start menu and desktop shortcuts, and can be removed from **Settings → Apps**.
 - **`...-win-x64-portable.zip`**: no install. Unzip it anywhere and run `Cool Steam Interface.exe`.
 
-**Updates:** the app checks for a new version shortly after it starts and every 6 hours. When one is out, it lets you know, and you can download and install it from **Check for updates** in the Guide / Control center. The download's SHA-256 checksum is verified before the installer runs. The app reads `downloads/latest.json` from this repository, so update checks only work for players while the repository is **public**.
+**Updates:** the app checks for a new version shortly after it starts and every 6 hours. When one is out, it lets you know, and you can download and install it from **Check for updates** in the Guide / Control center. The download's SHA-256 checksum is verified before the installer runs. The app reads [`downloads/latest.json`](downloads/latest.json) from the **`main`** branch of this repository, so whatever is on `main` is what players are offered. Installs of 0.1.0-beta.2 and later check automatically; 0.1.0-beta.1 has no update checker, so download the new setup file once by hand.
 
 Test builds aren't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**.
 
@@ -81,7 +101,7 @@ npm run dist:win      # → dist/Cool-Steam-Interface-Setup-<version>.exe and a 
 npm run release:win   # same, then copies the installer to downloads/ and writes downloads/latest.json
 ```
 
-To publish an update: bump `version` in `package.json`, run `npm run release:win -- "What's new"`, and commit `downloads/`. Installed apps pick it up on their next check.
+To publish an update: bump `version` in `package.json`, run `npm run release:win -- "What's new"`, commit `downloads/`, and merge it into `main`. Installed apps pick it up on their next check (at start-up and every 6 hours).
 
 This works on Windows, Linux or macOS and doesn't need Wine. `build/after-pack.js` sets the app icon and version info with `resedit`, and `build/make-installer.js` builds the installer with NSIS from `build/installer.nsi`.
 
