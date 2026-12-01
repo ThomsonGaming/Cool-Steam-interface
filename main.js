@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 const { scanSteamLibrary } = require('./src/steam');
+const { fetchAppDetails } = require('./src/store');
 
 // Only steam:// links are allowed out of the UI.
 const STEAM_URL = /^steam:\/\/[\w\-/.:?=&%]+$/i;
@@ -34,6 +35,8 @@ function createWindow() {
 }
 
 ipcMain.handle('steam:library', () => scanSteamLibrary());
+
+ipcMain.handle('steam:details', (_e, appid) => fetchAppDetails(appid));
 
 ipcMain.handle('steam:open', async (_e, url) => {
   if (typeof url !== 'string' || !STEAM_URL.test(url)) throw new Error('Blocked URL');
