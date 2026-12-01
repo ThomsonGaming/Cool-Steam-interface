@@ -14,7 +14,16 @@ Both styles include:
 
 It reads the games you have installed in Steam, uses the artwork Steam already downloaded (falling back to Steam's image servers), and starts games through Steam, so Steam Input, overlays, achievements and cloud saves all keep working.
 
-## Run it
+## Download (Windows)
+
+Get the latest build from the [Releases page](https://github.com/ThomsonGaming/Cool-Steam-interface/releases):
+
+- **`Cool-Steam-Interface-Setup-<version>.exe`**: installer. Installs for your user only (no admin prompt), adds Start menu and desktop shortcuts, and can be removed from **Settings → Apps**.
+- **`...-win-x64-portable.zip`**: no install. Unzip it anywhere and run `Cool Steam Interface.exe`.
+
+Test builds aren't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*. Click **More info → Run anyway**.
+
+## Run from source
 
 You need [Node.js](https://nodejs.org) 18 or newer and Steam.
 
@@ -48,6 +57,14 @@ The mouse works too.
 
 Add it to Steam as a non-Steam game (**Games → Add a Non-Steam Game**) and point it at the Electron app, or at a shortcut running `npm start` in this folder. Then you can start it from Big Picture or the Steam Deck.
 
+## Build the Windows release
+
+```bash
+npm run dist:win   # → dist/Cool-Steam-Interface-Setup-<version>.exe and a portable .zip
+```
+
+This works on Windows, Linux or macOS and doesn't need Wine. `build/after-pack.js` sets the app icon and version info with `resedit`, and `build/make-installer.js` builds the installer with NSIS from `build/installer.nsi`.
+
 ## Project layout
 
 ```
@@ -57,6 +74,7 @@ src/steam.js     Finds Steam, reads libraryfolders.vdf + appmanifest_*.acf, find
 src/store.js     Fetches store info (description, genres, screenshots) for details pages
 renderer/        The UI: index.html, styles.css (both styles), app.js (navigation, gamepad, sounds)
 test/            Tests for the library scanner and store parser (npm test)
+build/           App icon, Windows installer script and release build helpers
 ```
 
 The interface uses its own name and design. It is not affiliated with Sony, Microsoft or Valve, and it doesn't use their logos.
