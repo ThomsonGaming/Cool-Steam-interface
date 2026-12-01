@@ -268,6 +268,8 @@
   const nav = {
     zones: [], z: 0, i: 0,
     set(zones, pos) {
+      // Clear the highlight on whatever was focused before (e.g. behind a dialog or the Guide).
+      document.querySelectorAll('.focused').forEach((el) => el.classList.remove('focused'));
       this.zones = zones.filter((z) => z.items.length);
       this.zones.forEach((zone, zi) => zone.items.forEach((it, ii) => {
         it.el.tabIndex = -1;
