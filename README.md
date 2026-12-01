@@ -55,6 +55,8 @@ To preview the UI without installing anything, open `renderer/index.html` in a b
 
 The mouse works too.
 
+When you start a game, the launcher minimizes so the game gets focus, and it ignores your controller while it isn't the active window. Switch back with Alt+Tab, the taskbar, or the Steam button.
+
 ## Tip: launch it from Steam
 
 Add it to Steam as a non-Steam game (**Games → Add a Non-Steam Game**) and point it at the Electron app, or at a shortcut running `npm start` in this folder. Then you can start it from Big Picture or the Steam Deck.

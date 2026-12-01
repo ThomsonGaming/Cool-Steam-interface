@@ -179,6 +179,8 @@
     if (!g) return;
     toast(`Starting ${g.name}`, { spin: true });
     openSteam(`steam://rungameid/${g.appid}`);
+    // Get out of the way like a console dashboard does, so the game gets focus (#2).
+    if (api && api.minimize) setTimeout(() => api.minimize(), 1500);
   }
   const QUICK = [
     { icon: 'store', label: 'Store', sub: 'Browse & buy games', url: 'steam://store' },
@@ -822,8 +824,31 @@
   }
   function edge(key, on, fn) { if (on && !held[key]) fn(); held[key] = on || undefined; }
   const BUTTONS = { 0: 'activate', 1: 'back', 2: 'details', 3: 'theme', 11: 'search', 4: 'prevTab', 5: 'nextTab', 8: 'guide', 9: 'guide', 16: 'guide' };
+  // Controller input only counts while this window is the active, visible one. Otherwise
+  // pressing A inside a game running in front of the launcher would also press A here (#2).
+  // After the window becomes active again, everything must be let go once ("re-arm") so a
+  // button still held from the game doesn't fire.
+  let padArmed = false;
+  const windowActive = () => document.hasFocus() && !document.hidden;
+  const padPressed = (gp) => gp.buttons.some((b) => b && b.pressed) || gp.axes.slice(0, 2).some((a) => Math.abs(a) > 0.55);
+  function disarmPads() {
+    padArmed = false;
+    for (const k of Object.keys(held)) delete held[k];
+  }
+  addEventListener('blur', disarmPads);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) disarmPads(); });
+
   function pollPads(t) {
     const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+    if (!windowActive()) {
+      if (padArmed) disarmPads();
+      requestAnimationFrame(pollPads);
+      return;
+    }
+    if (!padArmed) {
+      if (pads.some(padPressed)) { requestAnimationFrame(pollPads); return; }
+      padArmed = true;
+    }
     for (const gp of pads) {
       const btn = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
       const ax = gp.axes;

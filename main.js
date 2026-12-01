@@ -47,5 +47,12 @@ ipcMain.handle('steam:open', async (_e, url) => {
 
 ipcMain.handle('app:quit', () => app.quit());
 
+// Minimize after a game is launched so the game gets focus. Steam opens games in their own
+// window; the launcher comes back when the player switches to it (Alt+Tab, taskbar, Steam button).
+ipcMain.handle('app:minimize', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (win && !win.isMinimized()) win.minimize();
+});
+
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());
