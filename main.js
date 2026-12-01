@@ -1,7 +1,9 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard } = require('electron');
 const path = require('path');
-const { scanSteamLibrary } = require('./src/steam');
+const { scanSteamLibrary, findSteamRoot } = require('./src/steam');
+const account = require('./src/account');
+const updater = require('./src/updater');
 const { fetchAppDetails } = require('./src/store');
 
 // Only steam:// links are allowed out of the UI.
@@ -46,6 +48,133 @@ ipcMain.handle('steam:open', async (_e, url) => {
 });
 
 ipcMain.handle('app:quit', () => app.quit());
+
+// ---------- Steam account (#8) ----------
+let store = null;
+const accountStore = () => store || (store = account.createAccountStore(path.join(app.getPath('userData'), 'account.json'), safeStorage));
+let signIn = null; // the sign-in in progress, if any
+let dataCache = null; // { steamid, data } for 5 minutes
+const achievementsCache = new Map();
+// The only web pages the UI may open, all on Steam's own site.
+const WEB_PAGES = {
+  apikey: 'https://steamcommunity.com/dev/apikey',
+  privacy: 'https://steamcommunity.com/my/edit/settings',
+};
+
+async function accountState() {
+  const s = accountStore();
+  return {
+    local: await account.localAccount(await findSteamRoot()),
+    steamid: s.steamid,
+    hasKey: !!s.getKey(),
+    keyStorage: s.keyStorage,
+    firstRunDone: s.firstRunDone,
+  };
+}
+
+ipcMain.handle('account:get', () => accountState());
+
+ipcMain.handle('account:signIn', async (e) => {
+  if (signIn) signIn.cancel();
+  signIn = account.startSteamSignIn({ openExternal: (url) => shell.openExternal(url) });
+  const current = signIn;
+  try {
+    const steamid = await current.promise;
+    accountStore().setSteamId(steamid);
+    dataCache = null;
+    achievementsCache.clear();
+    return accountState();
+  } finally {
+    if (signIn === current) signIn = null;
+    // bring the launcher back in front of the browser
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+  }
+});
+
+ipcMain.handle('account:cancelSignIn', () => { if (signIn) signIn.cancel(); });
+
+ipcMain.handle('account:setKey', async (_e, key) => {
+  const s = accountStore();
+  const clean = String(key || '').trim();
+  if (!s.steamid) throw new Error('Sign in with Steam first.');
+  await account.validateKey(clean, s.steamid);
+  const storage = s.setKey(clean);
+  dataCache = null;
+  return { storage };
+});
+
+ipcMain.handle('account:clearKey', () => { accountStore().clearKey(); dataCache = null; return accountState(); });
+ipcMain.handle('account:signOut', () => { accountStore().signOut(); dataCache = null; achievementsCache.clear(); return accountState(); });
+ipcMain.handle('account:dismissFirstRun', () => { accountStore().dismissFirstRun(); });
+
+ipcMain.handle('account:data', async (_e, force) => {
+  const s = accountStore();
+  const key = s.getKey();
+  if (!s.steamid) return { status: 'signed-out' };
+  if (!key) return { status: 'no-key' };
+  if (!force && dataCache && dataCache.steamid === s.steamid && Date.now() - dataCache.data.fetchedAt < 5 * 60 * 1000) return dataCache.data;
+  const data = { status: 'ok', ...(await account.loadAccountData(s.steamid, key)) };
+  dataCache = { steamid: s.steamid, data };
+  return data;
+});
+
+ipcMain.handle('account:achievements', async (_e, appid) => {
+  const s = accountStore();
+  const key = s.getKey();
+  const id = Number(appid);
+  if (!s.steamid || !key || !Number.isInteger(id) || id <= 0) return { status: 'unavailable' };
+  const ck = `${s.steamid}:${id}`;
+  if (!achievementsCache.has(ck)) achievementsCache.set(ck, await account.loadAchievements(s.steamid, id, key));
+  return achievementsCache.get(ck);
+});
+
+ipcMain.handle('account:openWeb', async (_e, page) => {
+  if (!Object.prototype.hasOwnProperty.call(WEB_PAGES, page)) throw new Error('Blocked URL');
+  await shell.openExternal(WEB_PAGES[page]);
+});
+
+// ---------- updates ----------
+let lastUpdate = null; // result of the last successful check
+let downloadedInstaller = null;
+// Installing replaces the Windows install, so it's only offered in the installed Windows app.
+const canInstallUpdates = () => app.isPackaged && process.platform === 'win32';
+
+ipcMain.handle('update:check', async () => {
+  try {
+    lastUpdate = await updater.checkForUpdate(app.getVersion());
+    return { ...lastUpdate, canInstall: canInstallUpdates() };
+  } catch (e) {
+    return { current: app.getVersion(), error: e.message, canInstall: canInstallUpdates() };
+  }
+});
+
+ipcMain.handle('update:download', async (e) => {
+  if (!lastUpdate || !lastUpdate.available) throw new Error('There is no update to download.');
+  if (!canInstallUpdates()) throw new Error('Updates can only be installed in the installed Windows app.');
+  downloadedInstaller = await updater.downloadUpdate(lastUpdate, path.join(app.getPath('temp'), 'cool-steam-interface-update'), {
+    onProgress: (p) => { if (!e.sender.isDestroyed()) e.sender.send('update:progress', p); },
+  });
+  return { ready: true };
+});
+
+ipcMain.handle('update:install', () => {
+  if (!downloadedInstaller || !canInstallUpdates()) throw new Error('No downloaded update to install.');
+  // The installer closes this app itself if it's still running, then offers to launch the new version.
+  const { spawn } = require('child_process');
+  spawn(downloadedInstaller, [], { detached: true, stdio: 'ignore' }).unref();
+  setTimeout(() => app.quit(), 300);
+});
+
+// Reads clipboard text for the "Paste" button (controller users can't press Ctrl+V).
+ipcMain.handle('app:clipboardText', () => clipboard.readText().slice(0, 200));
+
+// Minimize after a game is launched so the game gets focus. Steam opens games in their own
+// window; the launcher comes back when the player switches to it (Alt+Tab, taskbar, Steam button).
+ipcMain.handle('app:minimize', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (win && !win.isMinimized()) win.minimize();
+});
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());

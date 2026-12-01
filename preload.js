@@ -6,4 +6,28 @@ contextBridge.exposeInMainWorld('steamApi', {
   details: (appid) => ipcRenderer.invoke('steam:details', appid),
   open: (url) => ipcRenderer.invoke('steam:open', url),
   quit: () => ipcRenderer.invoke('app:quit'),
+  minimize: () => ipcRenderer.invoke('app:minimize'),
+  clipboardText: () => ipcRenderer.invoke('app:clipboardText'),
+  update: {
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('update:progress', handler);
+      return () => ipcRenderer.removeListener('update:progress', handler);
+    },
+  },
+  account: {
+    get: () => ipcRenderer.invoke('account:get'),
+    signIn: () => ipcRenderer.invoke('account:signIn'),
+    cancelSignIn: () => ipcRenderer.invoke('account:cancelSignIn'),
+    setKey: (key) => ipcRenderer.invoke('account:setKey', key),
+    clearKey: () => ipcRenderer.invoke('account:clearKey'),
+    signOut: () => ipcRenderer.invoke('account:signOut'),
+    dismissFirstRun: () => ipcRenderer.invoke('account:dismissFirstRun'),
+    data: (force) => ipcRenderer.invoke('account:data', !!force),
+    achievements: (appid) => ipcRenderer.invoke('account:achievements', appid),
+    openWeb: (page) => ipcRenderer.invoke('account:openWeb', page),
+  },
 });

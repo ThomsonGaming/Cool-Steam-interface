@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0-beta.2",
+  "url": "https://raw.githubusercontent.com/ThomsonGaming/Cool-Steam-interface/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.2.exe",
+  "sha256": "b7c5a6aa27971b51f7008e4d257d10f7dbe6e4387594667c2f7c387dcd27ac83",
+  "size": 85046406,
+  "notes": "Sign in with Steam: your real profile, all owned games with Install buttons, playtime, friends online and achievements.\nAutomatic update checks.\nController fixes: the launcher ignores the controller while a game is in front, and button prompts match your controller.\nFaster large libraries, clearer messages when store info can't load, and LB/RB fixes.",
+  "published": "2026-12-01"
+}
