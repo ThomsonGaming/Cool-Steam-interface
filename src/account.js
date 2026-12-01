@@ -1,0 +1,304 @@
+'use strict';
+// Steam account support (issue #8):
+//  - the account signed in to Steam on this PC (no sign-in needed)
+//  - "Sign in with Steam" (OpenID 2.0) in the player's own web browser: the app never sees a password
+//  - the player's own Steam Web API key, stored encrypted with Electron's safeStorage
+//  - Steam Web API calls: profile, owned games, friends, achievements
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
+const { parseVdf } = require('./steam');
+
+const STEAM_OPENID = 'https://steamcommunity.com/openid/login';
+const OPENID_NS = 'http://specs.openid.net/auth/2.0';
+const API_BASE = 'https://api.steampowered.com';
+const KEY_RE = /^[0-9A-F]{32}$/i;
+const STEAMID_RE = /^7656\d{13}$/;
+const PERSONA = ['Offline', 'Online', 'Busy', 'Away', 'Snooze', 'Looking to trade', 'Looking to play'];
+
+// ---------- account signed in on this PC ----------
+
+/** Picks the most recent account from Steam's config/loginusers.vdf. */
+function parseLoginUsers(text) {
+  const users = parseVdf(text).users || {};
+  const list = Object.entries(users)
+    .filter(([id, u]) => STEAMID_RE.test(id) && u && typeof u === 'object')
+    .map(([steamid, u]) => ({
+      steamid,
+      accountName: u.accountname || null,
+      personaName: u.personaname || null,
+      mostRecent: u.mostrecent === '1',
+      timestamp: Number(u.timestamp || 0),
+    }));
+  list.sort((a, b) => (b.mostRecent - a.mostRecent) || (b.timestamp - a.timestamp));
+  return list[0] || null;
+}
+
+async function localAccount(steamRoot) {
+  if (!steamRoot) return null;
+  try {
+    const user = parseLoginUsers(await fsp.readFile(path.join(steamRoot, 'config', 'loginusers.vdf'), 'utf8'));
+    if (!user) return null;
+    let avatar = null;
+    for (const ext of ['png', 'jpg']) {
+      const file = path.join(steamRoot, 'config', 'avatarcache', `${user.steamid}.${ext}`);
+      try { await fsp.access(file); avatar = pathToFileURL(file).href; break; } catch { /* no cached avatar */ }
+    }
+    return { steamid: user.steamid, name: user.personaName || user.accountName, avatar };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- Sign in with Steam (OpenID 2.0) ----------
+
+function openIdLoginUrl(returnTo, realm) {
+  const p = new URLSearchParams({
+    'openid.ns': OPENID_NS,
+    'openid.mode': 'checkid_setup',
+    'openid.return_to': returnTo,
+    'openid.realm': realm,
+    'openid.identity': `${OPENID_NS}/identifier_select`,
+    'openid.claimed_id': `${OPENID_NS}/identifier_select`,
+  });
+  return `${STEAM_OPENID}?${p}`;
+}
+
+/** Checks the shape of Steam's OpenID response and returns the SteamID64. Throws on anything unexpected. */
+function steamIdFromOpenId(params, expectedReturnTo) {
+  const mode = params.get('openid.mode');
+  if (mode === 'cancel') throw new Error('Sign-in was cancelled.');
+  if (mode !== 'id_res') throw new Error('Unexpected response from Steam.');
+  if (params.get('openid.op_endpoint') !== STEAM_OPENID) throw new Error('The response did not come from Steam.');
+  if ((params.get('openid.return_to') || '') !== expectedReturnTo) throw new Error('The response was for a different sign-in.');
+  const signed = (params.get('openid.signed') || '').split(',');
+  for (const f of ['claimed_id', 'identity', 'return_to', 'op_endpoint']) {
+    if (!signed.includes(f)) throw new Error('The response from Steam was not fully signed.');
+  }
+  const claimed = params.get('openid.claimed_id') || '';
+  const m = /^https:\/\/steamcommunity\.com\/openid\/id\/(7656\d{13})$/.exec(claimed);
+  if (!m || params.get('openid.identity') !== claimed) throw new Error('No Steam ID in the response.');
+  return m[1];
+}
+
+/** Asks Steam to confirm the signature (check_authentication). */
+async function verifyOpenId(params, fetchImpl = fetch) {
+  const body = new URLSearchParams();
+  for (const [k, v] of params) if (k.startsWith('openid.')) body.set(k, v);
+  body.set('openid.mode', 'check_authentication');
+  const res = await fetchImpl(STEAM_OPENID, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    signal: AbortSignal.timeout(15000),
+  });
+  return /(^|\n)is_valid\s*:\s*true\s*($|\n)/.test(await res.text());
+}
+
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/**
+ * Runs "Sign in with Steam" in the player's web browser. A one-off server on 127.0.0.1
+ * receives Steam's redirect. Resolves with the verified SteamID64.
+ * Returns { promise, cancel }.
+ */
+function startSteamSignIn({ openExternal, fetchImpl = fetch, timeoutMs = 5 * 60 * 1000 }) {
+  let done = false;
+  let finish;
+  const nonce = crypto.randomBytes(16).toString('hex');
+  let returnTo = '';
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname !== '/openid/callback') { res.writeHead(404); res.end(); return; }
+    const page = (title, msg, ok) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(`<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b1230;color:#fff;font-family:system-ui,sans-serif">
+<div style="text-align:center;max-width:520px;padding:24px"><div style="font-size:56px">${ok ? '✓' : '✕'}</div>
+<h1 style="font-weight:400">${escapeHtml(title)}</h1><p style="opacity:.8">${escapeHtml(msg)}</p></div></body>`);
+    };
+    try {
+      if (done) throw new Error('This sign-in has already finished. Start again from Cool Steam Interface.');
+      if (url.searchParams.get('csi') !== nonce) throw new Error('This sign-in link is not valid any more.');
+      const steamid = steamIdFromOpenId(url.searchParams, returnTo);
+      if (!(await verifyOpenId(url.searchParams, fetchImpl))) throw new Error('Steam could not confirm this sign-in.');
+      page('Signed in', 'You can close this tab and go back to Cool Steam Interface.', true);
+      finish(null, steamid);
+    } catch (e) {
+      page('Sign-in failed', e.message, false);
+      if (!done && e.message !== 'This sign-in link is not valid any more.') finish(e);
+    }
+  });
+  const promise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error('Sign-in timed out. Please try again.')), timeoutMs);
+    finish = (err, id) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      setTimeout(() => server.close(), 1000); // let the browser receive the result page
+      if (err) reject(err); else resolve(id);
+    };
+    server.on('error', (e) => finish(e));
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      returnTo = `http://127.0.0.1:${port}/openid/callback?csi=${nonce}`;
+      Promise.resolve(openExternal(openIdLoginUrl(returnTo, `http://127.0.0.1:${port}/`))).catch((e) => finish(e));
+    });
+  });
+  return { promise, cancel: () => finish && finish(new Error('Sign-in was cancelled.')) };
+}
+
+// ---------- key storage ----------
+
+/** Keeps the SteamID and the player's API key in <userData>/account.json; the key is encrypted with safeStorage. */
+function createAccountStore(file, safeStorage) {
+  let data = {};
+  let memoryKey = null; // used only when the OS offers no encryption
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { data = {}; }
+  const save = () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
+  };
+  return {
+    get steamid() { return STEAMID_RE.test(data.steamid || '') ? data.steamid : null; },
+    get firstRunDone() { return !!data.firstRunDone; },
+    get keyStorage() { return data.apiKeyEnc ? 'encrypted' : memoryKey ? 'memory' : 'none'; },
+    getKey() {
+      if (memoryKey) return memoryKey;
+      if (!data.apiKeyEnc) return null;
+      try { return safeStorage.decryptString(Buffer.from(data.apiKeyEnc, 'base64')); } catch { return null; }
+    },
+    setSteamId(id) { data.steamid = id; data.firstRunDone = true; save(); },
+    setKey(key) {
+      if (safeStorage && safeStorage.isEncryptionAvailable()) {
+        data.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
+        memoryKey = null;
+        save();
+        return 'encrypted';
+      }
+      // Never write the key in plain text: keep it for this session only.
+      memoryKey = key;
+      delete data.apiKeyEnc;
+      save();
+      return 'memory';
+    },
+    clearKey() { memoryKey = null; delete data.apiKeyEnc; save(); },
+    signOut() { memoryKey = null; data = { firstRunDone: true }; save(); },
+    dismissFirstRun() { data.firstRunDone = true; save(); },
+  };
+}
+
+// ---------- Steam Web API ----------
+
+async function callApi(pathname, params, key, fetchImpl = fetch) {
+  const u = new URL(API_BASE + pathname);
+  for (const [k, v] of Object.entries({ ...params, key, format: 'json' })) u.searchParams.set(k, String(v));
+  const res = await fetchImpl(u.toString(), { signal: AbortSignal.timeout(15000) });
+  if (!res.ok) {
+    const e = new Error(res.status === 403 ? 'Steam rejected the Web API key.' : res.status === 401 ? 'This information is private.' : `Steam Web API returned ${res.status}.`);
+    e.status = res.status;
+    throw e;
+  }
+  return res.json();
+}
+
+function toProfile(p) {
+  return {
+    steamid: p.steamid,
+    name: p.personaname || 'Steam user',
+    avatar: p.avatarfull || p.avatarmedium || p.avatar || null,
+    state: Number(p.personastate || 0),
+    status: p.gameextrainfo ? `Playing ${p.gameextrainfo}` : PERSONA[Number(p.personastate) || 0] || 'Online',
+    playing: p.gameextrainfo || null,
+    isPublic: p.communityvisibilitystate === 3,
+  };
+}
+
+async function getSummaries(ids, key, fetchImpl) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const j = await callApi('/ISteamUser/GetPlayerSummaries/v2/', { steamids: ids.slice(i, i + 100).join(',') }, key, fetchImpl);
+    out.push(...((j.response && j.response.players) || []).map(toProfile));
+  }
+  return out;
+}
+
+/** Throws if Steam rejects the key. */
+async function validateKey(key, steamid, fetchImpl = fetch) {
+  if (!KEY_RE.test(key || '')) throw new Error('A Steam Web API key is 32 letters and numbers (0-9, A-F).');
+  await getSummaries([steamid], key, fetchImpl);
+}
+
+/** Profile, owned games and friends. Private parts come back with status 'private' instead of failing. */
+async function loadAccountData(steamid, key, fetchImpl = fetch) {
+  const [profiles, owned, friendIds] = await Promise.allSettled([
+    getSummaries([steamid], key, fetchImpl),
+    callApi('/IPlayerService/GetOwnedGames/v1/', { steamid, include_appinfo: 1, include_played_free_games: 1 }, key, fetchImpl),
+    callApi('/ISteamUser/GetFriendList/v1/', { steamid, relationship: 'friend' }, key, fetchImpl),
+  ]);
+  if (profiles.status === 'rejected') throw profiles.reason; // bad key or Steam down: nothing else will work
+  const profile = profiles.value[0] || null;
+
+  const result = { profile, owned: [], ownedStatus: 'ok', friends: [], friendsStatus: 'ok', fetchedAt: Date.now() };
+
+  if (owned.status === 'fulfilled') {
+    const games = owned.value.response && owned.value.response.games;
+    if (!games) result.ownedStatus = 'private'; // Steam returns an empty response for private game details
+    else {
+      result.owned = games.map((g) => ({
+        appid: Number(g.appid),
+        name: g.name || `App ${g.appid}`,
+        playtime: Number(g.playtime_forever || 0),
+        lastPlayed: Number(g.rtime_last_played || 0),
+      }));
+    }
+  } else result.ownedStatus = owned.reason.status === 401 || owned.reason.status === 403 ? 'private' : 'error';
+
+  if (friendIds.status === 'fulfilled') {
+    const ids = ((friendIds.value.friendslist && friendIds.value.friendslist.friends) || []).map((f) => f.steamid);
+    try {
+      result.friends = (await getSummaries(ids, key, fetchImpl))
+        .sort((a, b) => (!!b.playing - !!a.playing) || ((b.state > 0) - (a.state > 0)) || a.name.localeCompare(b.name));
+    } catch { result.friendsStatus = 'error'; }
+  } else result.friendsStatus = friendIds.reason.status === 401 || friendIds.reason.status === 403 ? 'private' : 'error';
+
+  return result;
+}
+
+async function loadAchievements(steamid, appid, key, fetchImpl = fetch) {
+  try {
+    const j = await callApi('/ISteamUserStats/GetPlayerAchievements/v1/', { steamid, appid, l: 'english' }, key, fetchImpl);
+    const ps = j.playerstats || {};
+    if (!ps.success || !Array.isArray(ps.achievements) || !ps.achievements.length) return { status: 'none' };
+    const got = ps.achievements.filter((a) => Number(a.achieved) === 1);
+    return {
+      status: 'ok',
+      total: ps.achievements.length,
+      unlocked: got.length,
+      recent: got.sort((a, b) => b.unlocktime - a.unlocktime).slice(0, 3)
+        .map((a) => ({ name: a.name || a.apiname, description: a.description || '', unlockedAt: Number(a.unlocktime || 0) })),
+    };
+  } catch (e) {
+    if (e.status === 400) return { status: 'none' }; // game has no achievements/stats
+    if (e.status === 401 || e.status === 403) return { status: 'private' };
+    throw e;
+  }
+}
+
+module.exports = {
+  KEY_RE,
+  parseLoginUsers,
+  localAccount,
+  openIdLoginUrl,
+  steamIdFromOpenId,
+  verifyOpenId,
+  startSteamSignIn,
+  createAccountStore,
+  validateKey,
+  loadAccountData,
+  loadAchievements,
+  toProfile,
+};

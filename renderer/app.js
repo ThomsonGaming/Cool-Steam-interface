@@ -45,6 +45,13 @@
     external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     verify: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+    logout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    paste: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M9 10h6M9 14h6"/>',
+    trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4"/><path d="M12 13v4M8 21h8M9 17h6v4H9z"/>',
     pad: '<path d="M7 8h10a4 4 0 0 1 4 4.5l-.6 4a2.5 2.5 0 0 1-4.4 1.2L14.5 16h-5L8 17.7a2.5 2.5 0 0 1-4.4-1.2L3 12.5A4 4 0 0 1 7 8z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6" fill="currentColor"/>',
   };
   function icon(name, cls = 'ico') {
@@ -71,6 +78,13 @@
     query: '',
     detailsId: null,
     returnTo: 'home',
+    localGames: [], // installed games found on this PC
+    account: null, // { local, steamid, hasKey, keyStorage, firstRunDone } from the desktop app
+    acct: null, // Steam Web API data: { profile, owned, friends, ownedStatus, friendsStatus }
+    acctLoading: false,
+    acctError: null,
+    libFilter: load('libFilter', 'installed'), // 'installed' | 'owned'
+    modal: null, // { kind, ... } while a sign-in / account / key dialog is open
   };
   let mainZones = [];
   let lightbox = null; // { shots, i } while a screenshot is open full screen
@@ -165,7 +179,28 @@
     else list.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || a.name.localeCompare(b.name));
     return list;
   }
-  const currentGame = () => state.games.find((g) => g.appid === state.selectedId) || sortedGames('recent')[0] || null;
+  const isInstalled = (g) => g.installed !== false;
+  const installedGames = (by = 'recent') => sortedGames(by).filter(isInstalled);
+  const currentGame = () => state.games.find((g) => g.appid === state.selectedId) || installedGames()[0] || sortedGames('recent')[0] || null;
+  const fmtPlaytime = (min) => (!min ? null : min < 60 ? `${min} min played` : `${(min / 60).toFixed(min < 600 ? 1 : 0)} h played`);
+  const cleanError = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+  /** Adds games the player owns but hasn't installed, and real playtime/last played, from the Steam Web API. */
+  function mergeOwned(local, owned) {
+    const byId = new Map(local.map((g) => [g.appid, { ...g }]));
+    for (const o of owned || []) {
+      const g = byId.get(o.appid);
+      if (g) {
+        g.owned = true;
+        g.playtime = o.playtime;
+        g.lastPlayed = Math.max(g.lastPlayed || 0, o.lastPlayed || 0);
+      } else {
+        byId.set(o.appid, { appid: o.appid, name: o.name, installed: false, owned: true, size: 0, playtime: o.playtime, lastPlayed: o.lastPlayed, art: null });
+      }
+    }
+    return [...byId.values()];
+  }
+  const applyOwned = () => { state.games = mergeOwned(state.localGames, state.acct ? state.acct.owned : []); };
 
   // ---------- Steam actions ----------
   function openSteam(url) {
@@ -177,6 +212,7 @@
   }
   function launch(g) {
     if (!g) return;
+    if (!isInstalled(g)) { toast(`Opening install for ${g.name}`, { icon: 'download' }); openSteam(`steam://install/${g.appid}`); return; }
     toast(`Starting ${g.name}`, { spin: true });
     openSteam(`steam://rungameid/${g.appid}`);
     // Get out of the way like a console dashboard does, so the game gets focus (#2).
@@ -254,7 +290,7 @@
       it.el.focus({ preventScroll: true });
       it.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: instant ? 'auto' : 'smooth' });
       if (it.onFocus) it.onFocus();
-      if (!state.guideOpen) state.pos[state.tab] = { z, i };
+      if (!state.guideOpen && !state.modal) state.pos[state.tab] = { z, i };
     },
     go(z, i) { this.focus(z, i); sfx('move'); },
     move(dir) {
@@ -294,16 +330,96 @@
     return n || 1;
   };
 
+  // ---------- Steam account (#8) ----------
+  /** Who is shown in the top bar, Guide and Control center. Never claims "online" unless Steam said so. */
+  function identity() {
+    const d = state.acct;
+    const a = state.account;
+    if (d && d.profile) {
+      return { name: d.profile.name, avatar: d.profile.avatar, status: d.profile.status, dot: d.profile.state > 0 ? 'online' : 'offline' };
+    }
+    if (a && (a.local || a.steamid)) {
+      const name = (a.local && a.local.name) || 'Steam user';
+      const avatar = a.local && a.local.steamid === (a.steamid || a.local.steamid) ? a.local.avatar : null;
+      let status = 'Steam account on this PC';
+      if (a.steamid && !a.hasKey) status = 'Add your Steam Web API key';
+      else if (a.steamid && state.acctLoading) status = 'Loading your Steam profile…';
+      else if (a.steamid && state.acctError) status = 'Couldn’t reach Steam';
+      return { name, avatar, status, dot: '' };
+    }
+    return { name: 'Player', avatar: null, status: state.demo ? 'Demo library' : 'Not signed in', dot: '' };
+  }
+  function avatarEl(cls = 'avatar', who = identity()) {
+    const el = h('div', { class: cls });
+    const initial = (who.name || 'P').trim().charAt(0).toUpperCase() || 'P';
+    if (who.avatar) {
+      const img = h('img', { src: who.avatar, alt: '', draggable: 'false' });
+      img.addEventListener('error', () => { el.textContent = initial; });
+      el.append(img);
+    } else el.textContent = initial;
+    return el;
+  }
+  const signedInWithKey = () => !!(state.account && state.account.steamid && state.account.hasKey);
+
+  async function refreshAccount(force) {
+    if (!api || !api.account) return;
+    try { state.account = await api.account.get(); } catch { state.account = null; }
+    if (!signedInWithKey()) {
+      state.acct = null; state.acctError = null; state.acctLoading = false;
+      applyOwned(); softRender();
+      return;
+    }
+    state.acctLoading = true; state.acctError = null;
+    softRender();
+    try {
+      const d = await api.account.data(!!force);
+      state.acct = d && d.status === 'ok' ? d : null;
+    } catch (e) {
+      state.acct = null;
+      state.acctError = cleanError(e);
+    }
+    state.acctLoading = false;
+    applyOwned();
+    softRender();
+  }
+  /** Re-render after background data arrives, without interrupting the menu or a screenshot. */
+  function softRender() { if (!state.guideOpen && !lightbox) render(); }
+
+  /** "Friends online" row (both styles). Returns null when nobody is online. */
+  function friendsSection(titleCls) {
+    const online = ((state.acct && state.acct.friends) || []).filter((f) => f.state > 0).slice(0, 12);
+    if (!online.length) return null;
+    const row = h('div', { class: 'friends-row' });
+    const zone = { items: [] };
+    online.forEach((f) => {
+      const b = h('button', { class: 'friend-card' + (f.playing ? ' playing' : ''), title: `Message ${f.name}` },
+        avatarEl('friend-avatar', f),
+        h('div', { class: 'friend-text' }, h('strong', { text: f.name }), h('small', { text: f.status })));
+      row.append(b);
+      zone.items.push({ el: b, activate: () => openSteam(`steam://friends/message/${f.steamid}`) });
+    });
+    return { els: [h('h2', { class: titleCls, text: `Friends online (${online.length})` }), row], zone };
+  }
+
+  /** A banner with a button, shown when Steam privacy settings hide something. */
+  function privacyNotice(text) {
+    const b = h('button', { class: 'chip' }, 'Steam privacy settings');
+    return { el: h('div', { class: 'notice' }, icon('info'), h('span', { text }), b), zone: { items: [{ el: b, activate: () => api.account.openWeb('privacy') }] } };
+  }
+
   // ---------- top bar ----------
   function renderTopbar() {
     const tb = $('#topbar');
     const nexus = state.theme === 'nexus';
     const zone = { items: [] };
     tb.replaceChildren();
+    const me = identity();
     if (nexus) {
-      tb.append(h('div', { class: 'nx-user' },
-        h('div', { class: 'avatar' }, 'P'),
-        h('div', {}, h('div', { class: 'nx-gamertag', text: 'Player' }), h('div', { class: 'nx-status', text: state.demo ? 'Demo library' : 'Online on Steam' }))));
+      const user = h('button', { class: 'nx-user', title: 'Account' },
+        avatarEl(),
+        h('div', {}, h('div', { class: 'nx-gamertag', text: me.name }), h('div', { class: `nx-status ${me.dot}`, text: me.status })));
+      tb.append(user);
+      if (api && api.account) zone.items.push({ el: user, activate: () => openModal('account') });
     }
     const tabs = h('nav', { class: 'tabs' });
     [['home', nexus ? 'Home' : 'Games'], ['library', nexus ? 'My games & apps' : 'Library']].forEach(([id, label]) => {
@@ -322,7 +438,11 @@
     const menu = h('button', { class: 'tb-icon', title: nexus ? 'Guide' : 'Control center' }, icon(nexus ? 'menu' : 'settings'));
     zone.items.push({ el: store, activate: () => openSteam('steam://store') }, { el: menu, activate: () => openGuide() });
     right.append(store, menu);
-    if (!nexus) right.append(h('div', { class: 'avatar sm' }, 'P'));
+    if (!nexus) {
+      const av = h('button', { class: 'tb-avatar', title: `${me.name} · ${me.status}` }, avatarEl('avatar sm'));
+      right.append(av);
+      if (api && api.account) zone.items.push({ el: av, activate: () => openModal('account') });
+    }
     right.append(h('span', { id: 'clock', class: 'clock', text: timeStr() }));
     tb.append(right);
     return zone;
@@ -364,19 +484,21 @@
       zCards.items.push({ el: c, activate: () => openSteam(q.url) });
     });
 
+    const friends = friendsSection('p-section-title');
     scr.append(
       row,
       h('section', { class: 'p-hero' }, h('div', { id: 'p-hero-info' }), h('div', { class: 'p-actions' }, play, more, store, hub)),
+      ...(friends ? friends.els : []),
       h('h2', { class: 'p-section-title', text: 'Steam' }),
       cards,
     );
     updatePulseHero(currentGame());
-    return [zRow, zAct, zCards];
+    return [zRow, zAct, ...(friends ? [friends.zone] : []), zCards];
   }
   function updatePulseHero(g) {
     const info = $('#p-hero-info');
     if (!info || !g) return;
-    const meta = [g.installed === false ? 'Not installed' : 'Installed', fmtSize(g.size), fmtAgo(g.lastPlayed) || 'Not played yet'].filter(Boolean);
+    const meta = [g.installed === false ? 'Not installed' : 'Installed', fmtSize(g.size), fmtPlaytime(g.playtime), fmtAgo(g.lastPlayed) || 'Not played yet'].filter(Boolean);
     info.replaceChildren(titleArt(g, 'p-title'), h('div', { class: 'p-meta' }, meta.map((t) => h('span', { text: t }))));
   }
 
@@ -396,7 +518,7 @@
       row.append(c);
       zTop.items.push({ el: c, game: g, onFocus: () => select(g), activate: () => launch(g) });
     });
-    const lib = h('button', { class: 'nx-card nx-lib' }, icon('grid'), h('strong', { text: 'My games & apps' }), h('small', { text: `${state.games.length} installed` }));
+    const lib = h('button', { class: 'nx-card nx-lib' }, icon('grid'), h('strong', { text: 'My games & apps' }), h('small', { text: `${state.localGames.length} installed` }));
     row.append(lib);
     zTop.items.push({ el: lib, activate: () => setTab('library') });
 
@@ -416,29 +538,44 @@
       zGrid.items.push({ el: t, game: g, onFocus: () => select(g), activate: () => launch(g) });
     });
 
-    scr.append(row, h('h2', { class: 'nx-h', text: 'Steam' }), quick, h('h2', { class: 'nx-h', text: 'Recently played' }), grid);
-    return [zTop, zQuick, zGrid];
+    const friends = friendsSection('nx-h');
+    scr.append(row, ...(friends ? friends.els : []), h('h2', { class: 'nx-h', text: 'Steam' }), quick, h('h2', { class: 'nx-h', text: 'Recently played' }), grid);
+    return [zTop, ...(friends ? [friends.zone] : []), zQuick, zGrid];
   }
 
   // ---------- library (both styles) ----------
   function renderLibrary(scr) {
-    const games = sortedGames();
+    const hasOwned = !!(state.acct && state.acct.owned.length);
+    const showOwned = hasOwned && state.libFilter === 'owned';
+    const games = showOwned ? sortedGames() : sortedGames().filter(isInstalled);
     const chips = h('div', { class: 'chips' });
     const zChips = { items: [] };
+    if (hasOwned) {
+      [['installed', `Installed (${state.localGames.length})`], ['owned', `All owned (${state.games.length})`]].forEach(([id, label]) => {
+        const c = h('button', { class: 'chip filter' + (state.libFilter === id ? ' active' : ''), text: label });
+        chips.append(c);
+        zChips.items.push({ el: c, activate: () => { state.libFilter = id; save('libFilter', id); state.pos.library = null; render(); } });
+      });
+      chips.append(h('span', { class: 'chip-sep' }));
+    }
     [['recent', 'Recently played'], ['az', 'Name A–Z'], ['size', 'Size']].forEach(([id, label]) => {
       const c = h('button', { class: 'chip' + (state.sort === id ? ' active' : ''), text: label });
       chips.append(c);
       zChips.items.push({ el: c, activate: () => { state.sort = id; save('sort', id); render(); } });
     });
     const [grid, zGrid] = gameGrid(games);
+    const notice = state.acct && state.acct.ownedStatus === 'private'
+      ? privacyNotice('Your Steam game details are private, so only installed games are shown. Set “Game details” to Public to see everything you own.')
+      : null;
     scr.append(
       h('div', { class: 'lib-head' },
         h('h1', { class: 'lib-title', text: state.theme === 'nexus' ? 'My games & apps' : 'Game Library' }),
-        h('span', { class: 'lib-count', text: `${games.length} games` }),
+        h('span', { class: 'lib-count', text: `${games.length} ${showOwned ? 'owned' : 'installed'}` }),
         chips),
+      ...(notice ? [notice.el] : []),
       grid,
     );
-    return [zChips, zGrid];
+    return [zChips, ...(notice ? [notice.zone] : []), zGrid];
   }
 
   /** Grid of game tiles; selecting one opens its details page. */
@@ -446,7 +583,9 @@
     const grid = h('div', { class: 'lib-grid' });
     const zone = { items: [], cols: gridCols(grid) };
     games.forEach((g) => {
-      const t = h('button', { class: 'lib-tile' }, h('div', { class: 'lib-box' }, art(g, ['portrait', 'header'], 'lib-art')), h('span', { class: 'lib-name', text: g.name }));
+      const t = h('button', { class: 'lib-tile' + (isInstalled(g) ? '' : ' not-installed') },
+        h('div', { class: 'lib-box' }, art(g, ['portrait', 'header'], 'lib-art'), isInstalled(g) ? null : h('span', { class: 'lib-badge', title: 'Not installed' }, icon('download'))),
+        h('span', { class: 'lib-name', text: g.name }));
       grid.append(t);
       zone.items.push({ el: t, game: g, onFocus: () => select(g), activate: () => openDetails(g) });
     });
@@ -548,9 +687,11 @@
     const info = storeInfo.get(g.appid);
     const loading = storePending.has(g.appid);
 
+    const installed = isInstalled(g);
     const chips = [
-      g.installed === false ? 'Not installed' : 'Installed',
+      installed ? 'Installed' : 'Not installed',
       fmtSize(g.size),
+      fmtPlaytime(g.playtime),
       fmtAgo(g.lastPlayed) || 'Not played yet',
       ...(info ? info.genres.slice(0, 3) : []),
     ].filter(Boolean).map((t) => h('span', { class: 'd-chip', text: t }));
@@ -558,14 +699,19 @@
 
     const actions = h('div', { class: 'd-actions' });
     const zAct = { items: [], cols: gridCols(actions) };
-    [
+    (installed ? [
       { label: 'Play', icon: 'play', cls: 'primary', act: () => launch(g) },
       { label: 'Open in Steam', icon: 'external', url: `steam://nav/games/details/${g.appid}` },
       { label: 'Store page', icon: 'store', url: `steam://store/${g.appid}` },
       { label: 'Community', icon: 'friends', url: `steam://url/GameHub/${g.appid}` },
       { label: 'Verify files', icon: 'verify', url: `steam://validate/${g.appid}` },
       { label: 'Uninstall', icon: 'trash', url: `steam://uninstall/${g.appid}` },
-    ].forEach((a) => {
+    ] : [
+      { label: 'Install', icon: 'download', cls: 'primary', act: () => launch(g) },
+      { label: 'Open in Steam', icon: 'external', url: `steam://nav/games/details/${g.appid}` },
+      { label: 'Store page', icon: 'store', url: `steam://store/${g.appid}` },
+      { label: 'Community', icon: 'friends', url: `steam://url/GameHub/${g.appid}` },
+    ]).forEach((a) => {
       const b = h('button', { class: `d-btn ${a.cls || ''}` }, icon(a.icon), a.label);
       actions.append(b);
       zAct.items.push({ el: b, activate: a.act || (() => openSteam(a.url)) });
@@ -580,6 +726,7 @@
       ['Publisher', info && info.publishers.join(', ')],
       ['Release date', info && info.releaseDate],
       ['Size on disk', fmtSize(g.size)],
+      ['Playtime', fmtPlaytime(g.playtime)],
       ['Last played', fmtDate(g.lastPlayed) || 'Never'],
       ['Last updated', fmtDate(g.lastUpdated)],
       ['Install location', g.library],
@@ -603,7 +750,11 @@
     } else {
       body.append(h('section', {}));
     }
-    body.append(h('section', {}, h('h2', { class: 'd-h', text: 'Information' }), infoBox));
+    const side = h('section', {});
+    const ach = achievementsBox(g);
+    if (ach) side.append(h('h2', { class: 'd-h', text: 'Achievements' }), ach);
+    side.append(h('h2', { class: 'd-h', text: 'Information' }), infoBox);
+    body.append(side);
 
     scr.append(
       h('section', { class: 'd-hero' },
@@ -614,6 +765,32 @@
       body,
     );
     return zones;
+  }
+
+  // Achievements for the signed-in player (Steam Web API)
+  const achInfo = new Map(); // appid -> result
+  const achPending = new Set();
+  function achievementsBox(g) {
+    if (!signedInWithKey() || !api.account) return null;
+    if (!achInfo.has(g.appid) && !achPending.has(g.appid)) {
+      achPending.add(g.appid);
+      api.account.achievements(g.appid)
+        .then((r) => achInfo.set(g.appid, r), () => achInfo.set(g.appid, { status: 'error' }))
+        .finally(() => { achPending.delete(g.appid); if (state.tab === 'details' && state.detailsId === g.appid) softRender(); });
+    }
+    const r = achInfo.get(g.appid);
+    const box = h('div', { class: 'd-ach' });
+    if (!r) box.append(h('p', { class: 'muted', text: 'Loading achievements…' }));
+    else if (r.status === 'ok') {
+      const pct = Math.round((r.unlocked / r.total) * 100);
+      box.append(
+        h('div', { class: 'ach-top' }, icon('trophy'), h('strong', { text: `${r.unlocked} of ${r.total}` }), h('span', { class: 'muted', text: `${pct}%` })),
+        h('div', { class: 'ach-bar' }, h('span', { style: { width: `${pct}%` } })),
+        ...r.recent.map((a) => h('div', { class: 'ach-item' }, h('strong', { text: a.name }), h('small', { text: [a.description, a.unlockedAt ? `Unlocked ${fmtDate(a.unlockedAt)}` : ''].filter(Boolean).join(' · ') }))));
+    } else if (r.status === 'private') box.append(h('p', { class: 'muted', text: 'Your achievements are private. Set “Game details” to Public in Steam’s privacy settings to see them here.' }));
+    else if (r.status === 'none') box.append(h('p', { class: 'muted', text: 'This game has no Steam achievements.' }));
+    else box.append(h('p', { class: 'muted', text: 'Couldn’t load achievements right now.' }));
+    return box;
   }
 
   function openShot(shots, i) { lightbox = { shots, i }; drawShot(); sfx('select'); }
@@ -638,8 +815,8 @@
     const btn = h('button', { class: 'chip active', text: 'Open Steam Store' });
     scr.append(h('div', { class: 'empty' },
       icon('pad', 'ico big'),
-      h('h1', { text: 'No Steam games found' }),
-      h('p', { text: state.error || 'Install a game in Steam and it will show up here.' }),
+      h('h1', { text: state.games.length ? 'No games installed' : 'No Steam games found' }),
+      h('p', { text: state.error || (state.games.length ? 'Your owned games are in the Library. Install one to see it here.' : 'Install a game in Steam and it will show up here.') }),
       state.steamPath ? h('p', { class: 'muted', text: `Steam folder: ${state.steamPath}` }) : null,
       btn));
     return [{ items: [{ el: btn, activate: () => openSteam('steam://store') }] }];
@@ -647,8 +824,10 @@
 
   // ---------- guide / control center ----------
   function guideItems() {
-    const recent = sortedGames('recent').slice(0, 3);
+    const recent = installedGames().slice(0, 3);
+    const me = identity();
     return [
+      ...(api && api.account ? [{ who: me, label: me.name, sub: me.status, act: () => { closeGuide(); openModal('account'); } }] : []),
       { icon: 'home', label: 'Home', act: () => { closeGuide(); setTab('home'); } },
       { icon: 'grid', label: 'Library', act: () => { closeGuide(); setTab('library'); } },
       { icon: 'search', label: 'Search', act: () => { closeGuide(); setTab('search'); } },
@@ -666,13 +845,13 @@
     const zone = { items: [], cols: pulse ? 0 : 1 };
     guideItems().forEach((it) => {
       const b = h('button', { class: 'guide-item' + (it.game ? ' game' : '') },
-        it.game ? h('div', { class: 'guide-thumb' }, art(it.game, ['header', 'portrait'], 'guide-art')) : icon(it.icon),
+        it.game ? h('div', { class: 'guide-thumb' }, art(it.game, ['header', 'portrait'], 'guide-art')) : it.who ? avatarEl('avatar guide-avatar', it.who) : icon(it.icon),
         h('div', { class: 'guide-text' }, h('strong', { text: it.label }), it.sub ? h('small', { text: it.sub }) : null));
       list.append(b);
       zone.items.push({ el: b, activate: it.act });
     });
     g.replaceChildren(
-      h('div', { class: 'guide-head' }, h('div', { class: 'avatar' }, 'P'), h('strong', { text: pulse ? 'Control center' : 'Guide' }), h('span', { class: 'clock', text: timeStr() })),
+      h('div', { class: 'guide-head' }, avatarEl(), h('strong', { text: pulse ? 'Control center' : 'Guide' }), h('span', { class: 'clock', text: timeStr() })),
       list);
     const wasOpen = state.guideOpen;
     const keep = keepFocus && wasOpen ? nav.i : 0;
@@ -701,7 +880,10 @@
       ? (ps ? { ok: '✕', back: '○', x: '□', y: '△', menu: 'PS', tabs: 'L1/R1' } : { ok: 'A', back: 'B', x: 'X', y: 'Y', menu: '☰', tabs: 'LB/RB' })
       : { ok: 'Enter', back: 'Esc', x: 'I', y: 'T', menu: 'G', tabs: 'Q / E' };
     let list;
-    if (state.tab === 'search' && !pad && !state.guideOpen) {
+    if (state.modal) {
+      list = [[G.ok, 'Select', 'ok'], [G.back, 'Close', 'back']];
+      if (state.modal.kind === 'key' && !pad) list.unshift(['0–9 A–F', 'Type key', 'type'], ['Ctrl+V', 'Paste', 'type']);
+    } else if (state.tab === 'search' && !pad && !state.guideOpen) {
       // letters type into the search box, so only show keys that still do something
       list = [['Type', 'Search', 'type'], [G.ok, 'Select', 'ok'], ['⌫', 'Delete', 'del'], [G.back, 'Back', 'back']];
     } else {
@@ -731,17 +913,18 @@
     scr.className = `screen view-${state.tab}`;
     scr.scrollTop = 0;
     let zones;
-    if (!state.games.length) zones = renderEmpty(scr);
+    if (!state.games.length || (state.tab === 'home' && !installedGames().length)) zones = renderEmpty(scr);
     else if (state.tab === 'details') zones = renderDetails(scr, detailsGame);
     else if (state.tab === 'search') zones = renderSearch(scr);
     else if (state.tab === 'library') zones = renderLibrary(scr);
-    else if (state.theme === 'pulse') zones = renderPulseHome(scr, sortedGames('recent'));
-    else zones = renderNexusHome(scr, sortedGames('recent'));
+    else if (state.theme === 'pulse') zones = renderPulseHome(scr, installedGames());
+    else zones = renderNexusHome(scr, installedGames());
     mainZones = [zTabs, ...zones];
     state.guideOpen = false;
     $('#guide').hidden = true;
     renderHints();
-    nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
+    if (state.modal) drawModal(true);
+    else nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
     setBackground(currentGame());
   }
   function setTab(id) {
@@ -763,6 +946,11 @@
   function command(c) {
     if (lightbox) {
       if (c === 'activate' || c === 'back') closeShot();
+      return;
+    }
+    if (state.modal) {
+      if (c === 'activate') { const it = nav.cur(); if (it && it.activate) { sfx('select'); it.activate(); } }
+      else if (c === 'back') closeModal(true);
       return;
     }
     switch (c) {
@@ -794,12 +982,192 @@
     }
   }
 
+  // ---------- dialogs: welcome / signing in / account / API key (#8) ----------
+  function openModal(kind, extra = {}) {
+    state.modal = { kind, value: '', error: null, busy: false, ...extra };
+    drawModal(false);
+    sfx('select');
+  }
+  function closeModal(sound) {
+    if (!state.modal) return;
+    if (state.modal.kind === 'signing-in' && api && api.account) api.account.cancelSignIn();
+    if (state.modal.kind === 'welcome' && api && api.account) api.account.dismissFirstRun();
+    state.modal = null;
+    const el = $('#modal');
+    if (el) el.remove();
+    nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
+    renderHints();
+    if (sound) sfx('back');
+  }
+  function drawModal(keepFocus) {
+    const m = state.modal;
+    let wrap = $('#modal');
+    if (!wrap) {
+      wrap = h('div', { id: 'modal', class: 'modal-wrap', role: 'dialog', 'aria-modal': 'true' });
+      document.body.append(wrap);
+    }
+    const zones = [];
+    const buttonRow = (buttons, cls = 'm-actions') => {
+      const row = h('div', { class: cls });
+      const zone = { items: [], cols: gridCols(row) };
+      buttons.filter(Boolean).forEach((b) => {
+        const el = h('button', { class: `m-btn ${b.cls || ''}`, disabled: b.disabled || null }, b.icon ? icon(b.icon) : null, b.label);
+        row.append(el);
+        if (!b.disabled) zone.items.push({ el, activate: b.act });
+      });
+      zones.push(zone);
+      return row;
+    };
+    const a = state.account || {};
+    const me = identity();
+    const err = m.error ? h('p', { class: 'm-error', role: 'alert', text: m.error }) : null;
+    let body;
+
+    if (m.kind === 'welcome') {
+      body = [
+        h('div', { class: 'm-hero' }, avatarEl('avatar xl')),
+        h('h1', { text: 'Sign in with Steam' }),
+        h('p', { text: 'See your friends online, every game you own, your playtime and achievements.' }),
+        a.local ? h('p', { class: 'muted', text: `Steam on this PC is signed in as ${a.local.name}.` }) : null,
+        h('p', { class: 'm-safe' }, icon('verify'), 'You sign in on Steam’s own website, in your web browser. Cool Steam Interface never sees your password.'),
+        err,
+        buttonRow([
+          { label: 'Sign in with Steam', icon: 'user', cls: 'primary', act: doSignIn },
+          { label: 'Skip for now', act: () => closeModal(true) },
+        ]),
+      ];
+    } else if (m.kind === 'signing-in') {
+      body = [
+        h('div', { class: 'm-hero' }, h('span', { class: 'spinner big' })),
+        h('h1', { text: 'Finish signing in in your browser' }),
+        h('p', { text: 'A Steam sign-in page opened in your web browser. Sign in there, then come back here.' }),
+        h('p', { class: 'muted', text: 'Steam Guard codes and saved logins work as usual there.' }),
+        buttonRow([{ label: 'Cancel', act: () => closeModal(true) }]),
+      ];
+    } else if (m.kind === 'key') {
+      const valid = /^[0-9A-F]{32}$/i.test(m.value);
+      const kb = h('div', { class: 'm-kb' });
+      const zKb = { items: [], cols: 8 };
+      [...'0123456789ABCDEF'].forEach((c) => {
+        const b = h('button', { class: 'm-key' }, c);
+        kb.append(b);
+        zKb.items.push({ el: b, activate: () => keyInput(m.value + c) });
+      });
+      [
+        { label: 'Paste', icon: 'paste', act: async () => { try { keyInput(await api.clipboardText()); } catch { /* ignore */ } } },
+        { label: 'Delete', icon: 'backspace', act: () => keyInput(m.value.slice(0, -1)) },
+        { label: 'Clear', icon: 'x', act: () => keyInput('') },
+      ].forEach((k) => {
+        const b = h('button', { class: 'm-key wide', title: k.label }, icon(k.icon), k.label);
+        kb.append(b);
+        zKb.items.push({ el: b, activate: k.act });
+      });
+      body = [
+        h('h1', { text: 'Add your Steam Web API key' }),
+        h('p', { text: 'Steam needs a personal key before an app can read your games and friends. It takes a minute:' }),
+        h('ol', { class: 'm-steps' },
+          h('li', { text: 'Open Steam’s key page (button below) and sign in.' }),
+          h('li', { text: 'For “Domain name” enter anything, for example localhost. Accept the terms and click Register.' }),
+          h('li', { text: 'Copy the key and paste it here.' })),
+        h('div', { class: 'm-field' + (valid ? ' ok' : '') }, icon('key'),
+          h('span', { class: 'm-value', text: m.value || '' }), h('span', { class: 's-caret' }),
+          m.value ? h('span', { class: 'm-count', text: `${m.value.length}/32` }) : h('span', { class: 's-ph', text: '32 letters and numbers' })),
+        kb,
+        err,
+        h('p', { class: 'm-safe' }, icon('verify'), 'Your key is stored encrypted on this PC and only sent to Steam.'),
+      ];
+      zones.push(zKb);
+      body.push(buttonRow([
+        { label: m.busy ? 'Checking…' : 'Save key', icon: 'check', cls: 'primary', disabled: !valid || m.busy, act: saveKey },
+        { label: 'Open Steam key page', icon: 'external', act: () => api.account.openWeb('apikey') },
+        { label: 'Cancel', act: () => closeModal(true) },
+      ]));
+    } else {
+      // account
+      const d = state.acct;
+      const rows = [
+        ['Steam account', a.steamid ? `Signed in · ${a.steamid}` : 'Not signed in'],
+        ['On this PC', a.local ? a.local.name : 'No Steam account found'],
+        ['Web API key', !a.steamid ? '—' : a.keyStorage === 'encrypted' ? 'Saved (encrypted)' : a.keyStorage === 'memory' ? 'Saved for this session only' : 'Not set'],
+        d ? ['Games owned', d.ownedStatus === 'ok' ? String(d.owned.length) : 'Private'] : null,
+        d ? ['Friends', d.friendsStatus === 'ok' ? `${d.friends.filter((f) => f.state > 0).length} online of ${d.friends.length}` : 'Private'] : null,
+      ].filter(Boolean);
+      const notes = [];
+      if (a.keyStorage === 'memory') notes.push('This PC has no secure storage, so the key is kept only until you close the app.');
+      if (d && (d.ownedStatus === 'private' || d.friendsStatus === 'private' || (d.profile && !d.profile.isPublic))) notes.push('Parts of your Steam profile are private. Set your Profile, Game details and Friends list to Public in Steam’s privacy settings to see them here.');
+      if (state.acctError) notes.push(`Couldn’t reach Steam: ${state.acctError}`);
+      body = [
+        h('div', { class: 'm-profile' }, avatarEl('avatar xl'), h('div', {}, h('h1', { text: me.name }), h('p', { class: `m-status ${me.dot}`, text: me.status }))),
+        h('dl', { class: 'm-rows' }, rows.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v })))),
+        ...notes.map((t) => h('p', { class: 'm-note' }, icon('info'), t)),
+        err,
+        buttonRow(a.steamid ? [
+          a.hasKey ? { label: 'Refresh', icon: 'refresh', act: async () => { closeModal(); await refreshAccount(true); toast('Steam profile updated', { icon: 'refresh', ms: 1800 }); } } : null,
+          { label: a.hasKey ? 'Change API key' : 'Add API key', icon: 'key', cls: a.hasKey ? '' : 'primary', act: () => openModal('key') },
+          a.hasKey ? { label: 'Remove API key', icon: 'trash', act: async () => { await api.account.clearKey(); await refreshAccount(); openModal('account'); toast('API key removed', { ms: 1800 }); } } : null,
+          { label: 'Steam privacy settings', icon: 'verify', act: () => api.account.openWeb('privacy') },
+          { label: 'Switch account', icon: 'user', act: doSignIn },
+          { label: 'Sign out', icon: 'logout', act: async () => { await api.account.signOut(); state.libFilter = 'installed'; await refreshAccount(); closeModal(); toast('Signed out of Steam', { icon: 'logout', ms: 1800 }); } },
+          { label: 'Close', act: () => closeModal(true) },
+        ] : [
+          { label: 'Sign in with Steam', icon: 'user', cls: 'primary', act: doSignIn },
+          { label: 'Close', act: () => closeModal(true) },
+        ]),
+      ];
+    }
+    wrap.replaceChildren(h('div', { class: `modal modal-${m.kind}` }, ...body.filter(Boolean)));
+    const pos = keepFocus ? { z: nav.z, i: nav.i } : { z: 0, i: 0 };
+    nav.set(zones, pos);
+    renderHints();
+  }
+  function keyInput(v) {
+    if (!state.modal || state.modal.kind !== 'key') return;
+    state.modal.value = String(v || '').replace(/[^0-9a-f]/gi, '').toUpperCase().slice(0, 32);
+    state.modal.error = null;
+    drawModal(true);
+  }
+  async function saveKey() {
+    const m = state.modal;
+    m.busy = true; m.error = null; drawModal(true);
+    try {
+      const r = await api.account.setKey(m.value);
+      closeModal();
+      toast(r.storage === 'memory' ? 'Key saved for this session (no secure storage on this PC)' : 'Steam Web API key saved', { icon: 'key', ms: 2600 });
+      await refreshAccount(true);
+    } catch (e) {
+      if (state.modal === m) { m.busy = false; m.error = cleanError(e); drawModal(true); }
+    }
+  }
+  async function doSignIn() {
+    if (!api || !api.account) return;
+    openModal('signing-in');
+    try {
+      state.account = await api.account.signIn();
+      toast('Signed in to Steam', { icon: 'user', ms: 2000 });
+      if (!state.account.hasKey) openModal('key');
+      else { closeModal(); await refreshAccount(true); }
+    } catch (e) {
+      const msg = cleanError(e);
+      if (state.modal && state.modal.kind === 'signing-in') {
+        state.modal = null; // don't cancel twice
+        openModal('account', { error: /cancelled/i.test(msg) ? null : msg });
+      }
+    }
+  }
+  document.addEventListener('paste', (e) => {
+    if (state.modal && state.modal.kind === 'key') { keyInput(e.clipboardData.getData('text')); e.preventDefault(); }
+  });
+
   // ---------- keyboard ----------
   addEventListener('keydown', (e) => {
     const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
     const k = e.key;
     let handled = true;
-    const typing = state.tab === 'search' && !state.guideOpen && !lightbox && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (state.modal && state.modal.kind === 'key' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (/^[0-9a-f]$/i.test(k)) { keyInput(state.modal.value + k); e.preventDefault(); setInput('keyboard'); return; }
+      if (k === 'Backspace') { keyInput(state.modal.value.slice(0, -1)); e.preventDefault(); return; }
+    }
+    const typing = state.tab === 'search' && !state.guideOpen && !state.modal && !lightbox && !e.ctrlKey && !e.metaKey && !e.altKey;
     if (typing && k.length === 1) { typeChar(k.toLowerCase()); e.preventDefault(); setInput('keyboard'); return; }
     if (typing && k === 'Backspace' && state.query) { delChar(); e.preventDefault(); return; }
     if (dirs[k]) nav.move(dirs[k]);
@@ -881,12 +1249,17 @@
     } else {
       data = { games: window.DEMO_GAMES || [], steamPath: null };
     }
-    state.games = data.games || [];
+    state.localGames = data.games || [];
+    state.games = state.localGames.slice();
     state.steamPath = data.steamPath || null;
     state.error = data.error || null;
-    const first = sortedGames('recent')[0];
+    const first = installedGames()[0];
     state.selectedId = first ? first.appid : null;
     render();
+    if (api && api.account) {
+      await refreshAccount();
+      if (state.account && !state.account.firstRunDone && !state.account.steamid) openModal('welcome');
+    }
     requestAnimationFrame(pollPads);
     setInterval(() => document.querySelectorAll('.clock').forEach((c) => { c.textContent = timeStr(); }), 15000);
     if (state.demo) toast('Demo library: run the desktop app to load your own Steam games', { ms: 5000 });

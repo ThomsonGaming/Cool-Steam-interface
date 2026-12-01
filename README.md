@@ -14,6 +14,17 @@ Both styles include:
 
 It reads the games you have installed in Steam, uses the artwork Steam already downloaded (falling back to Steam's image servers), and starts games through Steam, so Steam Input, overlays, achievements and cloud saves all keep working.
 
+## Sign in with Steam (optional)
+
+On first launch you can **Sign in with Steam** to see your real profile and online status, every game you own (not just installed ones, with an **Install** button), your playtime, friends who are online, and achievement progress.
+
+- You sign in on **Steam's own website in your web browser**. The app never sees your password.
+- Steam also needs a personal **Web API key**. The app walks you through getting one from [steamcommunity.com/dev/apikey](https://steamcommunity.com/dev/apikey). It's stored encrypted on your PC (Windows DPAPI via Electron `safeStorage`) and only sent to Steam. No key ships inside the app.
+- If your Steam profile, game details or friends list are private, the app tells you and links to Steam's privacy settings.
+- Without signing in, the app shows the Steam account that's signed in on your PC and your installed games.
+
+Manage it from your avatar in the top bar, or **Account** in the Guide / Control center: refresh, change or remove the key, switch account, or sign out.
+
 ## Download (Windows)
 
 **[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.1.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.1.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
@@ -76,6 +87,7 @@ main.js          Electron window + safe IPC (only steam:// links can be opened)
 preload.js       Bridge exposing library(), open(url), quit() to the UI
 src/steam.js     Finds Steam, reads libraryfolders.vdf + appmanifest_*.acf, finds cached art
 src/store.js     Fetches store info (description, genres, screenshots) for details pages
+src/account.js   Steam account: local account, Sign in with Steam (OpenID), key storage, Steam Web API
 renderer/        The UI: index.html, styles.css (both styles), app.js (navigation, gamepad, sounds)
 test/            Tests for the library scanner and store parser (npm test)
 build/           App icon, Windows installer script and release build helpers
