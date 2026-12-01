@@ -1,0 +1,870 @@
+'use strict';
+(() => {
+  const api = window.steamApi || null; // present only inside the desktop app
+
+  // ---------- helpers ----------
+  const $ = (s, r = document) => r.querySelector(s);
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'style') Object.assign(el.style, v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  const load = (k, d) => { try { const v = localStorage.getItem('csi.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const save = (k, v) => { try { localStorage.setItem('csi.' + k, JSON.stringify(v)); } catch { /* ignore */ } };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  const ICONS = {
+    home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+    grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    store: '<path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+    friends: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.6c2.6.2 4.4 1.9 5 4.9"/>',
+    download: '<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/>',
+    settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    power: '<path d="M12 3v9"/><path d="M6.3 7.5a8 8 0 1 0 11.4 0"/>',
+    theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
+    sound: '<path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16.5 9a4 4 0 0 1 0 6"/><path d="M19 6.5a7.5 7.5 0 0 1 0 11"/>',
+    mute: '<path d="M4 10v4h4l5 4V6L8 10z"/><path d="M17 10l4 4M21 10l-4 4"/>',
+    tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+    backspace: '<path d="M9 6h11v12H9l-6-6z"/><path d="M12 10l4 4M16 10l-4 4"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    space: '<path d="M4 10v4h16v-4"/>',
+    play: '<path d="M8 5v14l11-7z" fill="currentColor"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    verify: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    pad: '<path d="M7 8h10a4 4 0 0 1 4 4.5l-.6 4a2.5 2.5 0 0 1-4.4 1.2L14.5 16h-5L8 17.7a2.5 2.5 0 0 1-4.4-1.2L3 12.5A4 4 0 0 1 7 8z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6" fill="currentColor"/>',
+  };
+  function icon(name, cls = 'ico') {
+    const s = document.createElement('span');
+    s.className = cls;
+    s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+    return s;
+  }
+
+  // ---------- state ----------
+  const state = {
+    games: [],
+    steamPath: null,
+    error: null,
+    theme: load('theme', 'pulse'), // 'pulse' (PS5-style) | 'nexus' (Xbox-style)
+    tab: 'home',
+    selectedId: null,
+    guideOpen: false,
+    sound: load('sound', true),
+    sort: load('sort', 'recent'),
+    input: 'keyboard',
+    pos: {},
+    demo: !api,
+    query: '',
+    detailsId: null,
+    returnTo: 'home',
+  };
+  let mainZones = [];
+  let lightbox = null; // { shots, i } while a screenshot is open full screen
+  const TABS = ['home', 'library', 'search'];
+
+  // ---------- sound ----------
+  let actx = null;
+  function sfx(kind) {
+    if (!state.sound) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const t = actx.currentTime;
+      const [freq, vol, dur] = { move: [880, 0.03, 0.04], select: [1180, 0.05, 0.08], back: [520, 0.045, 0.07], edge: [200, 0.04, 0.05] }[kind] || [660, 0.04, 0.05];
+      const o = actx.createOscillator();
+      const g = actx.createGain();
+      o.type = kind === 'edge' ? 'triangle' : 'sine';
+      o.frequency.setValueAtTime(freq, t);
+      if (kind === 'select') o.frequency.exponentialRampToValueAtTime(freq * 1.5, t + dur);
+      if (kind === 'back') o.frequency.exponentialRampToValueAtTime(freq * 0.7, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(actx.destination);
+      o.start(t);
+      o.stop(t + dur + 0.02);
+    } catch { /* audio unavailable */ }
+  }
+
+  // ---------- artwork ----------
+  const ART_FILES = { portrait: 'library_600x900.jpg', hero: 'library_hero.jpg', header: 'header.jpg', logo: 'logo.png' };
+  const CDNS = [
+    (id) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/`,
+    (id) => `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${id}/`,
+  ];
+  const artCache = new Map(); // key -> working url | null (nothing works)
+
+  function artSources(g, kinds) {
+    const out = [];
+    for (const k of kinds) {
+      if (g.art && g.art[k]) out.push(g.art[k]);
+      for (const c of CDNS) out.push(c(g.appid) + ART_FILES[k]);
+    }
+    return out;
+  }
+  function hue(s) { let x = 0; for (const ch of s) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x % 360; }
+  function placeholder(g, cls) {
+    const H = hue(g.name);
+    return h('div', {
+      class: `art-fallback ${cls || ''}`,
+      style: { background: `linear-gradient(135deg, hsl(${H} 55% 34%), hsl(${(H + 50) % 360} 60% 13%))` },
+    }, h('span', { text: g.name }));
+  }
+  /** Image that walks through local cache -> CDNs, then falls back to `fallback()`. */
+  function chainImg(key, srcs, cls, alt, fallback) {
+    const known = artCache.get(key);
+    if (known === null) return fallback();
+    const list = known ? [known] : srcs;
+    const img = h('img', { class: cls, alt: alt || '', draggable: 'false', decoding: 'async' });
+    let i = 0;
+    img.addEventListener('load', () => artCache.set(key, img.src));
+    img.addEventListener('error', () => {
+      if (++i < list.length) img.src = list[i];
+      else { artCache.set(key, null); img.replaceWith(fallback()); }
+    });
+    img.src = list[0];
+    return img;
+  }
+  const art = (g, kinds, cls) => chainImg(`${g.appid}:${kinds.join()}`, artSources(g, kinds), cls, '', () => placeholder(g, cls));
+  const titleArt = (g, cls) => chainImg(`${g.appid}:logo`, artSources(g, ['logo']), `${cls}-logo`, g.name, () => h('h1', { class: `${cls}-text`, text: g.name }));
+
+  // ---------- formatting ----------
+  function fmtSize(b) {
+    if (!b) return null;
+    const gb = b / 1073741824;
+    return gb >= 1 ? `${gb.toFixed(gb >= 100 ? 0 : 1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`;
+  }
+  function fmtAgo(sec) {
+    if (!sec) return null;
+    const d = Date.now() / 1000 - sec;
+    if (d < 3600) return 'Played just now';
+    if (d < 86400) return `Played ${Math.floor(d / 3600)} h ago`;
+    const days = Math.floor(d / 86400);
+    if (days === 1) return 'Played yesterday';
+    if (days < 30) return `Played ${days} days ago`;
+    return 'Played ' + new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  const timeStr = () => new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+  function sortedGames(by = state.sort) {
+    const list = [...state.games];
+    if (by === 'az') list.sort((a, b) => a.name.localeCompare(b.name));
+    else if (by === 'size') list.sort((a, b) => (b.size || 0) - (a.size || 0));
+    else list.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || a.name.localeCompare(b.name));
+    return list;
+  }
+  const currentGame = () => state.games.find((g) => g.appid === state.selectedId) || sortedGames('recent')[0] || null;
+
+  // ---------- Steam actions ----------
+  function openSteam(url) {
+    if (api) return api.open(url).catch((e) => toast('Steam could not be opened: ' + e.message));
+    const a = h('a', { href: url });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+  function launch(g) {
+    if (!g) return;
+    toast(`Starting ${g.name}`, { spin: true });
+    openSteam(`steam://rungameid/${g.appid}`);
+  }
+  const QUICK = [
+    { icon: 'store', label: 'Store', sub: 'Browse & buy games', url: 'steam://store' },
+    { icon: 'friends', label: 'Friends', sub: 'Chat & invites', url: 'steam://open/friends' },
+    { icon: 'download', label: 'Downloads', sub: 'Updates & installs', url: 'steam://open/downloads' },
+    { icon: 'tv', label: 'Big Picture', sub: 'Steam TV mode', url: 'steam://open/bigpicture' },
+    { icon: 'settings', label: 'Steam Settings', sub: 'Account & controllers', url: 'steam://open/settings' },
+  ];
+
+  // ---------- toast ----------
+  let toastTimer;
+  function toast(msg, opt = {}) {
+    const el = $('#toast');
+    el.replaceChildren(opt.spin ? h('span', { class: 'spinner' }) : icon(opt.icon || 'info'), h('span', { text: msg }));
+    el.hidden = false;
+    requestAnimationFrame(() => el.classList.add('show'));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('show');
+      setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 300);
+    }, opt.ms || 3200);
+  }
+
+  // ---------- background ----------
+  let bgTimer, bgCurrent = null, bgFlip = 0;
+  function setBackground(g) {
+    if (!g || g.appid === bgCurrent) return;
+    bgCurrent = g.appid;
+    clearTimeout(bgTimer);
+    bgTimer = setTimeout(() => {
+      const layers = document.querySelectorAll('.bg-layer');
+      bgFlip ^= 1;
+      layers[bgFlip].replaceChildren(art(g, ['hero', 'header'], 'bg-img'));
+      layers[bgFlip].classList.add('on');
+      layers[bgFlip ^ 1].classList.remove('on');
+    }, 120);
+  }
+  function select(g) {
+    if (!g) return;
+    state.selectedId = g.appid;
+    setBackground(g);
+    if (state.theme === 'pulse' && state.tab === 'home') updatePulseHero(g);
+  }
+
+  // ---------- focus / navigation engine ----------
+  // A screen is a list of zones; each zone is a grid of focusable items.
+  const nav = {
+    zones: [], z: 0, i: 0,
+    set(zones, pos) {
+      this.zones = zones.filter((z) => z.items.length);
+      this.zones.forEach((zone, zi) => zone.items.forEach((it, ii) => {
+        it.el.tabIndex = -1;
+        it.el.onclick = () => { this.focus(zi, ii); command('activate'); };
+        it.el.onmousemove = () => { if (this.z !== zi || this.i !== ii) this.focus(zi, ii); };
+        it.el.oncontextmenu = it.game ? (e) => { e.preventDefault(); openDetails(it.game); } : null;
+      }));
+      const p = pos || { z: 0, i: 0 };
+      this.focus(p.z, p.i, true);
+    },
+    cur() { const zone = this.zones[this.z]; return zone ? zone.items[this.i] : null; },
+    focus(z, i, instant) {
+      if (!this.zones.length) return;
+      z = clamp(z, 0, this.zones.length - 1);
+      const zone = this.zones[z];
+      i = clamp(i, 0, zone.items.length - 1);
+      const prev = this.cur();
+      if (prev) prev.el.classList.remove('focused');
+      this.z = z; this.i = i; zone.last = i;
+      const it = zone.items[i];
+      it.el.classList.add('focused');
+      it.el.focus({ preventScroll: true });
+      it.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: instant ? 'auto' : 'smooth' });
+      if (it.onFocus) it.onFocus();
+      if (!state.guideOpen) state.pos[state.tab] = { z, i };
+    },
+    go(z, i) { this.focus(z, i); sfx('move'); },
+    move(dir) {
+      if (lightbox) {
+        const d = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+        if (d) { lightbox.i = (lightbox.i + d + lightbox.shots.length) % lightbox.shots.length; drawShot(); sfx('move'); }
+        return;
+      }
+      const zone = this.zones[this.z];
+      if (!zone) return;
+      const n = zone.items.length;
+      const cols = Math.max(1, typeof zone.cols === 'function' ? zone.cols() : zone.cols || n);
+      const i = this.i;
+      const c = i % cols;
+      const next = (dz) => { const t = this.zones[this.z + dz]; return this.go(this.z + dz, t.last || 0); };
+      if (dir === 'left' && c > 0) return this.go(this.z, i - 1);
+      if (dir === 'right' && c < cols - 1 && i + 1 < n) return this.go(this.z, i + 1);
+      if (dir === 'up') {
+        if (i - cols >= 0) return this.go(this.z, i - cols);
+        if (this.z > 0) return next(-1);
+      }
+      if (dir === 'down') {
+        if (i + cols < n) return this.go(this.z, i + cols);
+        if (Math.floor(i / cols) < Math.floor((n - 1) / cols)) return this.go(this.z, n - 1);
+        if (this.z < this.zones.length - 1) return next(1);
+      }
+      sfx('edge');
+    },
+  };
+  /** Column count of a CSS grid, measured from the rendered layout. */
+  const gridCols = (container) => () => {
+    const kids = container.children;
+    if (!kids.length) return 1;
+    const top = kids[0].offsetTop;
+    let n = 0;
+    for (const k of kids) { if (k.offsetTop !== top) break; n++; }
+    return n || 1;
+  };
+
+  // ---------- top bar ----------
+  function renderTopbar() {
+    const tb = $('#topbar');
+    const nexus = state.theme === 'nexus';
+    const zone = { items: [] };
+    tb.replaceChildren();
+    if (nexus) {
+      tb.append(h('div', { class: 'nx-user' },
+        h('div', { class: 'avatar' }, 'P'),
+        h('div', {}, h('div', { class: 'nx-gamertag', text: 'Player' }), h('div', { class: 'nx-status', text: state.demo ? 'Demo library' : 'Online on Steam' }))));
+    }
+    const tabs = h('nav', { class: 'tabs' });
+    [['home', nexus ? 'Home' : 'Games'], ['library', nexus ? 'My games & apps' : 'Library']].forEach(([id, label]) => {
+      const b = h('button', { class: 'tab' + (state.tab === id ? ' active' : ''), text: label });
+      tabs.append(b);
+      zone.items.push({ el: b, activate: () => setTab(id) });
+    });
+    tb.append(tabs);
+
+    const right = h('div', { class: 'tb-right' });
+    if (state.demo && !nexus) right.append(h('span', { class: 'badge', text: 'Demo library' }));
+    const search = h('button', { class: 'tb-icon' + (state.tab === 'search' ? ' active' : ''), title: 'Search' }, icon('search'));
+    zone.items.push({ el: search, activate: () => setTab('search') });
+    right.append(search);
+    const store = h('button', { class: 'tb-icon', title: 'Steam Store' }, icon('store'));
+    const menu = h('button', { class: 'tb-icon', title: nexus ? 'Guide' : 'Control center' }, icon(nexus ? 'menu' : 'settings'));
+    zone.items.push({ el: store, activate: () => openSteam('steam://store') }, { el: menu, activate: () => openGuide() });
+    right.append(store, menu);
+    if (!nexus) right.append(h('div', { class: 'avatar sm' }, 'P'));
+    right.append(h('span', { id: 'clock', class: 'clock', text: timeStr() }));
+    tb.append(right);
+    return zone;
+  }
+
+  // ---------- PULSE (PS5-inspired) home ----------
+  function renderPulseHome(scr, games) {
+    const row = h('div', { class: 'p-row' });
+    const zRow = { items: [] };
+    games.slice(0, 12).forEach((g) => {
+      const b = h('button', { class: 'p-tile' },
+        h('div', { class: 'p-tile-box' }, art(g, ['portrait', 'header'], 'p-tile-art')),
+        h('span', { class: 'p-tile-label', text: g.name }));
+      row.append(b);
+      zRow.items.push({ el: b, game: g, onFocus: () => select(g), activate: () => launch(g) });
+    });
+    const lib = h('button', { class: 'p-tile' },
+      h('div', { class: 'p-tile-box p-tile-lib' }, icon('grid')),
+      h('span', { class: 'p-tile-label', text: 'Game Library' }));
+    row.append(lib);
+    zRow.items.push({ el: lib, activate: () => setTab('library') });
+
+    const play = h('button', { class: 'p-btn primary' }, 'Play');
+    const store = h('button', { class: 'p-btn icon', title: 'Store page' }, icon('store'));
+    const hub = h('button', { class: 'p-btn icon', title: 'Community hub' }, icon('friends'));
+    const more = h('button', { class: 'p-btn icon', title: 'Game details' }, icon('info'));
+    const zAct = { items: [
+      { el: play, activate: () => launch(currentGame()) },
+      { el: more, activate: () => openDetails(currentGame()) },
+      { el: store, activate: () => openSteam(`steam://store/${currentGame().appid}`) },
+      { el: hub, activate: () => openSteam(`steam://url/GameHub/${currentGame().appid}`) },
+    ] };
+
+    const cards = h('div', { class: 'p-cards' });
+    const zCards = { items: [] };
+    QUICK.forEach((q) => {
+      const c = h('button', { class: 'p-card' }, icon(q.icon), h('div', {}, h('strong', { text: q.label }), h('small', { text: q.sub })));
+      cards.append(c);
+      zCards.items.push({ el: c, activate: () => openSteam(q.url) });
+    });
+
+    scr.append(
+      row,
+      h('section', { class: 'p-hero' }, h('div', { id: 'p-hero-info' }), h('div', { class: 'p-actions' }, play, more, store, hub)),
+      h('h2', { class: 'p-section-title', text: 'Steam' }),
+      cards,
+    );
+    updatePulseHero(currentGame());
+    return [zRow, zAct, zCards];
+  }
+  function updatePulseHero(g) {
+    const info = $('#p-hero-info');
+    if (!info || !g) return;
+    const meta = [g.installed === false ? 'Not installed' : 'Installed', fmtSize(g.size), fmtAgo(g.lastPlayed) || 'Not played yet'].filter(Boolean);
+    info.replaceChildren(titleArt(g, 'p-title'), h('div', { class: 'p-meta' }, meta.map((t) => h('span', { text: t }))));
+  }
+
+  // ---------- NEXUS (Xbox-inspired) home ----------
+  function renderNexusHome(scr, games) {
+    const [first, ...rest] = games;
+    const row = h('div', { class: 'nx-row' });
+    const zTop = { items: [] };
+    if (first) {
+      const big = h('button', { class: 'nx-card big' }, art(first, ['header', 'hero'], 'nx-art'),
+        h('div', { class: 'nx-label always' }, h('small', { text: 'Jump back in' }), h('strong', { text: first.name })));
+      row.append(big);
+      zTop.items.push({ el: big, game: first, onFocus: () => select(first), activate: () => launch(first) });
+    }
+    rest.slice(0, 5).forEach((g) => {
+      const c = h('button', { class: 'nx-card' }, art(g, ['portrait', 'header'], 'nx-art'), h('div', { class: 'nx-label' }, h('strong', { text: g.name })));
+      row.append(c);
+      zTop.items.push({ el: c, game: g, onFocus: () => select(g), activate: () => launch(g) });
+    });
+    const lib = h('button', { class: 'nx-card nx-lib' }, icon('grid'), h('strong', { text: 'My games & apps' }), h('small', { text: `${state.games.length} installed` }));
+    row.append(lib);
+    zTop.items.push({ el: lib, activate: () => setTab('library') });
+
+    const quick = h('div', { class: 'nx-quick' });
+    const zQuick = { items: [] };
+    QUICK.forEach((q) => {
+      const b = h('button', { class: 'nx-qbtn' }, icon(q.icon), h('strong', { text: q.label }));
+      quick.append(b);
+      zQuick.items.push({ el: b, activate: () => openSteam(q.url) });
+    });
+
+    const grid = h('div', { class: 'nx-grid' });
+    const zGrid = { items: [], cols: gridCols(grid) };
+    games.slice(0, 16).forEach((g) => {
+      const t = h('button', { class: 'nx-tile' }, art(g, ['portrait', 'header'], 'nx-art'), h('div', { class: 'nx-label' }, h('strong', { text: g.name })));
+      grid.append(t);
+      zGrid.items.push({ el: t, game: g, onFocus: () => select(g), activate: () => launch(g) });
+    });
+
+    scr.append(row, h('h2', { class: 'nx-h', text: 'Steam' }), quick, h('h2', { class: 'nx-h', text: 'Recently played' }), grid);
+    return [zTop, zQuick, zGrid];
+  }
+
+  // ---------- library (both styles) ----------
+  function renderLibrary(scr) {
+    const games = sortedGames();
+    const chips = h('div', { class: 'chips' });
+    const zChips = { items: [] };
+    [['recent', 'Recently played'], ['az', 'Name A–Z'], ['size', 'Size']].forEach(([id, label]) => {
+      const c = h('button', { class: 'chip' + (state.sort === id ? ' active' : ''), text: label });
+      chips.append(c);
+      zChips.items.push({ el: c, activate: () => { state.sort = id; save('sort', id); render(); } });
+    });
+    const [grid, zGrid] = gameGrid(games);
+    scr.append(
+      h('div', { class: 'lib-head' },
+        h('h1', { class: 'lib-title', text: state.theme === 'nexus' ? 'My games & apps' : 'Game Library' }),
+        h('span', { class: 'lib-count', text: `${games.length} games` }),
+        chips),
+      grid,
+    );
+    return [zChips, zGrid];
+  }
+
+  /** Grid of game tiles; selecting one opens its details page. */
+  function gameGrid(games) {
+    const grid = h('div', { class: 'lib-grid' });
+    const zone = { items: [], cols: gridCols(grid) };
+    games.forEach((g) => {
+      const t = h('button', { class: 'lib-tile' }, h('div', { class: 'lib-box' }, art(g, ['portrait', 'header'], 'lib-art')), h('span', { class: 'lib-name', text: g.name }));
+      grid.append(t);
+      zone.items.push({ el: t, game: g, onFocus: () => select(g), activate: () => openDetails(g) });
+    });
+    return [grid, zone];
+  }
+
+  // ---------- search ----------
+  const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  /** Ranks games: name starts with query > a word starts with it > contains it > initials ("rdr2", "gtav") / all words. */
+  function searchGames(q) {
+    const nq = norm(q);
+    if (!nq) return sortedGames('recent');
+    const compact = nq.replace(/ /g, '');
+    const terms = nq.split(' ');
+    const hits = [];
+    for (const g of state.games) {
+      const n = norm(g.name);
+      const words = n.split(' ');
+      const initials = words.map((w) => (/^\d+$/.test(w) ? w : w[0])).join('');
+      let score = 0;
+      if (n.startsWith(nq)) score = 4;
+      else if (words.some((w) => w.startsWith(nq))) score = 3;
+      else if (n.includes(nq) || n.replace(/ /g, '').includes(compact)) score = 2;
+      else if (initials.startsWith(compact) || terms.every((t) => n.includes(t))) score = 1;
+      if (score) hits.push([score, g]);
+    }
+    return hits.sort((a, b) => b[0] - a[0] || (b[1].lastPlayed || 0) - (a[1].lastPlayed || 0)).map((x) => x[1]);
+  }
+  function setQuery(q) {
+    q = q.replace(/^\s+/, '').replace(/\s{2,}/g, ' ').slice(0, 40);
+    if (q === state.query) return;
+    state.query = q;
+    render();
+  }
+  const typeChar = (c) => setQuery(state.query + c);
+  const delChar = () => setQuery(state.query.slice(0, -1));
+
+  function renderSearch(scr) {
+    const field = h('div', { class: 's-field' }, icon('search'),
+      h('span', { class: 's-text' },
+        h('span', { class: 's-query', text: state.query }),
+        h('span', { class: 's-caret' }),
+        state.query ? null : h('span', { class: 's-ph', text: 'Search your games' })));
+    const kb = h('div', { class: 's-kb' });
+    const zKb = { items: [], cols: 10 };
+    const keys = [...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => ({ label: c.toUpperCase(), act: () => typeChar(c) }));
+    keys.push(
+      { icon: 'space', title: 'Space', act: () => typeChar(' ') },
+      { icon: 'backspace', title: 'Delete', act: delChar },
+      { icon: 'x', title: 'Clear', act: () => setQuery('') },
+    );
+    keys.forEach((k) => {
+      const b = h('button', { class: 's-key', title: k.title || null }, k.icon ? icon(k.icon) : k.label);
+      kb.append(b);
+      zKb.items.push({ el: b, activate: k.act });
+    });
+
+    const results = searchGames(state.query);
+    const heading = state.query
+      ? `${results.length} ${results.length === 1 ? 'result' : 'results'} for “${state.query.trim()}”`
+      : 'All games';
+    scr.append(h('div', { class: 's-top' }, field, kb), h('h2', { class: 's-h', text: heading }));
+    if (!results.length) {
+      scr.append(h('p', { class: 's-empty', text: 'No games match. Try fewer letters or the initials, like “rdr2”.' }));
+      return [zKb];
+    }
+    const [grid, zGrid] = gameGrid(results);
+    scr.append(grid);
+    return [zKb, zGrid];
+  }
+
+  // ---------- game details ----------
+  const storeInfo = new Map(); // appid -> details | null
+  const storePending = new Set();
+  function loadStoreInfo(g) {
+    if (!api || !api.details || storeInfo.has(g.appid) || storePending.has(g.appid)) return;
+    storePending.add(g.appid);
+    api.details(g.appid)
+      .then((d) => storeInfo.set(g.appid, d || null), () => storeInfo.set(g.appid, null))
+      .finally(() => {
+        storePending.delete(g.appid);
+        if (state.tab === 'details' && state.detailsId === g.appid && !state.guideOpen && !lightbox) render();
+      });
+  }
+  function openDetails(g) {
+    if (!g) return;
+    if (state.tab !== 'details') state.returnTo = state.tab;
+    state.detailsId = g.appid;
+    state.selectedId = g.appid;
+    state.pos.details = null;
+    state.tab = 'details';
+    sfx('select');
+    render();
+  }
+  const fmtDate = (sec) => (sec ? new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : null);
+
+  function renderDetails(scr, g) {
+    loadStoreInfo(g);
+    const info = storeInfo.get(g.appid);
+    const loading = storePending.has(g.appid);
+
+    const chips = [
+      g.installed === false ? 'Not installed' : 'Installed',
+      fmtSize(g.size),
+      fmtAgo(g.lastPlayed) || 'Not played yet',
+      ...(info ? info.genres.slice(0, 3) : []),
+    ].filter(Boolean).map((t) => h('span', { class: 'd-chip', text: t }));
+    if (info && info.metacritic) chips.push(h('span', { class: 'd-chip score', text: `Metacritic ${info.metacritic}` }));
+
+    const actions = h('div', { class: 'd-actions' });
+    const zAct = { items: [], cols: gridCols(actions) };
+    [
+      { label: 'Play', icon: 'play', cls: 'primary', act: () => launch(g) },
+      { label: 'Open in Steam', icon: 'external', url: `steam://nav/games/details/${g.appid}` },
+      { label: 'Store page', icon: 'store', url: `steam://store/${g.appid}` },
+      { label: 'Community', icon: 'friends', url: `steam://url/GameHub/${g.appid}` },
+      { label: 'Verify files', icon: 'verify', url: `steam://validate/${g.appid}` },
+      { label: 'Uninstall', icon: 'trash', url: `steam://uninstall/${g.appid}` },
+    ].forEach((a) => {
+      const b = h('button', { class: `d-btn ${a.cls || ''}` }, icon(a.icon), a.label);
+      actions.append(b);
+      zAct.items.push({ el: b, activate: a.act || (() => openSteam(a.url)) });
+    });
+
+    const desc = info && info.description
+      ? h('p', { class: 'd-desc', text: info.description })
+      : h('p', { class: 'd-desc muted', text: loading ? 'Loading store details…' : api ? '' : 'Store details (description, screenshots, genres) load in the desktop app.' });
+
+    const rows = [
+      ['Developer', info && info.developers.join(', ')],
+      ['Publisher', info && info.publishers.join(', ')],
+      ['Release date', info && info.releaseDate],
+      ['Size on disk', fmtSize(g.size)],
+      ['Last played', fmtDate(g.lastPlayed) || 'Never'],
+      ['Last updated', fmtDate(g.lastUpdated)],
+      ['Install location', g.library],
+      ['App ID', String(g.appid)],
+    ].filter(([, v]) => v);
+    const infoBox = h('dl', { class: 'd-info' }, rows.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v }))));
+
+    const zones = [zAct];
+    const body = h('div', { class: 'd-body' });
+    const shots = info ? info.screenshots : [];
+    if (shots.length) {
+      const row = h('div', { class: 'd-shots' });
+      const zShots = { items: [] };
+      shots.forEach((s, i) => {
+        const b = h('button', { class: 'd-shot', title: 'View screenshot' }, h('img', { src: s.thumb, alt: '', loading: 'lazy', draggable: 'false' }));
+        row.append(b);
+        zShots.items.push({ el: b, activate: () => openShot(shots, i) });
+      });
+      body.append(h('section', {}, h('h2', { class: 'd-h', text: 'Screenshots' }), row));
+      zones.push(zShots);
+    } else {
+      body.append(h('section', {}));
+    }
+    body.append(h('section', {}, h('h2', { class: 'd-h', text: 'Information' }), infoBox));
+
+    scr.append(
+      h('section', { class: 'd-hero' },
+        h('div', { class: 'd-titlebox' }, titleArt(g, 'd-title')),
+        h('div', { class: 'd-meta' }, chips),
+        desc,
+        actions),
+      body,
+    );
+    return zones;
+  }
+
+  function openShot(shots, i) { lightbox = { shots, i }; drawShot(); sfx('select'); }
+  function drawShot() {
+    let el = $('#lightbox');
+    if (!el) {
+      el = h('div', { id: 'lightbox', class: 'lightbox' });
+      el.onclick = closeShot;
+      document.body.append(el);
+    }
+    const s = lightbox.shots[lightbox.i];
+    el.replaceChildren(h('img', { src: s.full || s.thumb, alt: '' }), h('span', { class: 'lb-count', text: `${lightbox.i + 1} / ${lightbox.shots.length}` }));
+  }
+  function closeShot() {
+    lightbox = null;
+    const el = $('#lightbox');
+    if (el) el.remove();
+    sfx('back');
+  }
+
+  function renderEmpty(scr) {
+    const btn = h('button', { class: 'chip active', text: 'Open Steam Store' });
+    scr.append(h('div', { class: 'empty' },
+      icon('pad', 'ico big'),
+      h('h1', { text: 'No Steam games found' }),
+      h('p', { text: state.error || 'Install a game in Steam and it will show up here.' }),
+      state.steamPath ? h('p', { class: 'muted', text: `Steam folder: ${state.steamPath}` }) : null,
+      btn));
+    return [{ items: [{ el: btn, activate: () => openSteam('steam://store') }] }];
+  }
+
+  // ---------- guide / control center ----------
+  function guideItems() {
+    const recent = sortedGames('recent').slice(0, 3);
+    return [
+      { icon: 'home', label: 'Home', act: () => { closeGuide(); setTab('home'); } },
+      { icon: 'grid', label: 'Library', act: () => { closeGuide(); setTab('library'); } },
+      { icon: 'search', label: 'Search', act: () => { closeGuide(); setTab('search'); } },
+      ...recent.map((g) => ({ game: g, label: g.name, sub: fmtAgo(g.lastPlayed) || 'Ready to play', act: () => { closeGuide(); launch(g); } })),
+      ...QUICK.slice(0, 3).map((q) => ({ icon: q.icon, label: q.label, act: () => openSteam(q.url) })),
+      { icon: 'theme', label: `Style: ${state.theme === 'pulse' ? 'Pulse' : 'Nexus'}`, sub: 'Switch console style', act: () => toggleTheme() },
+      { icon: state.sound ? 'sound' : 'mute', label: `Sounds: ${state.sound ? 'On' : 'Off'}`, act: () => { state.sound = !state.sound; save('sound', state.sound); openGuide(true); } },
+      { icon: 'power', label: api ? 'Exit to desktop' : 'Close menu', act: () => (api ? api.quit() : closeGuide()) },
+    ];
+  }
+  function openGuide(keepFocus) {
+    const pulse = state.theme === 'pulse';
+    const g = $('#guide');
+    const list = h('div', { class: 'guide-list' });
+    const zone = { items: [], cols: pulse ? 0 : 1 };
+    guideItems().forEach((it) => {
+      const b = h('button', { class: 'guide-item' + (it.game ? ' game' : '') },
+        it.game ? h('div', { class: 'guide-thumb' }, art(it.game, ['header', 'portrait'], 'guide-art')) : icon(it.icon),
+        h('div', { class: 'guide-text' }, h('strong', { text: it.label }), it.sub ? h('small', { text: it.sub }) : null));
+      list.append(b);
+      zone.items.push({ el: b, activate: it.act });
+    });
+    g.replaceChildren(
+      h('div', { class: 'guide-head' }, h('div', { class: 'avatar' }, 'P'), h('strong', { text: pulse ? 'Control center' : 'Guide' }), h('span', { class: 'clock', text: timeStr() })),
+      list);
+    const wasOpen = state.guideOpen;
+    const keep = keepFocus && wasOpen ? nav.i : 0;
+    state.guideOpen = true;
+    g.hidden = false;
+    requestAnimationFrame(() => document.body.classList.add('guide-open'));
+    nav.set([zone], { z: 0, i: keep });
+    if (!wasOpen) sfx('select');
+    renderHints();
+  }
+  function closeGuide() {
+    if (!state.guideOpen) return;
+    state.guideOpen = false;
+    document.body.classList.remove('guide-open');
+    setTimeout(() => { if (!state.guideOpen) $('#guide').hidden = true; }, 260);
+    nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
+    sfx('back');
+    renderHints();
+  }
+
+  // ---------- hints ----------
+  function renderHints() {
+    const pad = state.input === 'pad';
+    const ps = state.theme === 'pulse';
+    const G = pad
+      ? (ps ? { ok: '✕', back: '○', x: '□', y: '△', menu: 'PS', tabs: 'L1/R1' } : { ok: 'A', back: 'B', x: 'X', y: 'Y', menu: '☰', tabs: 'LB/RB' })
+      : { ok: 'Enter', back: 'Esc', x: 'I', y: 'T', menu: 'G', tabs: 'Q / E' };
+    let list;
+    if (state.tab === 'search' && !pad && !state.guideOpen) {
+      // letters type into the search box, so only show keys that still do something
+      list = [['Type', 'Search', 'type'], [G.ok, 'Select', 'ok'], ['⌫', 'Delete', 'del'], [G.back, 'Back', 'back']];
+    } else {
+      list = [[G.ok, 'Select', 'ok'], [G.back, 'Back', 'back']];
+      if (!state.guideOpen && state.tab !== 'details') list.push([G.x, 'Details', 'x']);
+      list.push([G.y, 'Switch style', 'y'], [G.menu, ps ? 'Control center' : 'Guide', 'menu']);
+      if (!state.guideOpen) list.push([G.tabs, 'Tabs', 'tabs']);
+    }
+    $('#hints').replaceChildren(...list.map(([glyph, label, kind]) =>
+      h('span', { class: 'hint' }, h('span', { class: `glyph ${pad ? 'pad' : 'key'} g-${kind}`, text: glyph }), label)));
+  }
+  function setInput(kind) {
+    if (state.input === kind) return;
+    state.input = kind;
+    document.body.classList.toggle('pad', kind === 'pad');
+    renderHints();
+  }
+
+  // ---------- render ----------
+  function render() {
+    const detailsGame = state.tab === 'details' ? state.games.find((g) => g.appid === state.detailsId) : null;
+    if (state.tab === 'details' && !detailsGame) state.tab = 'home';
+    document.body.className = `theme-${state.theme} view-${state.tab}${state.input === 'pad' ? ' pad' : ''}`;
+    const zTabs = renderTopbar();
+    const scr = $('#screen');
+    scr.replaceChildren();
+    scr.className = `screen view-${state.tab}`;
+    scr.scrollTop = 0;
+    let zones;
+    if (!state.games.length) zones = renderEmpty(scr);
+    else if (state.tab === 'details') zones = renderDetails(scr, detailsGame);
+    else if (state.tab === 'search') zones = renderSearch(scr);
+    else if (state.tab === 'library') zones = renderLibrary(scr);
+    else if (state.theme === 'pulse') zones = renderPulseHome(scr, sortedGames('recent'));
+    else zones = renderNexusHome(scr, sortedGames('recent'));
+    mainZones = [zTabs, ...zones];
+    state.guideOpen = false;
+    $('#guide').hidden = true;
+    renderHints();
+    nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
+    setBackground(currentGame());
+  }
+  function setTab(id) {
+    if (state.tab === id) return;
+    // A fresh search starts empty; coming back from a game's details keeps what you typed.
+    if (id === 'search' && state.tab !== 'details') { state.query = ''; state.pos.search = null; }
+    state.tab = id;
+    render();
+  }
+  function toggleTheme() {
+    state.theme = state.theme === 'pulse' ? 'nexus' : 'pulse';
+    save('theme', state.theme);
+    state.pos = {};
+    render();
+    toast(state.theme === 'pulse' ? 'Pulse style' : 'Nexus style', { icon: 'theme', ms: 1600 });
+    sfx('select');
+  }
+
+  function command(c) {
+    if (lightbox) {
+      if (c === 'activate' || c === 'back') closeShot();
+      return;
+    }
+    switch (c) {
+      case 'activate': { const it = nav.cur(); if (it && it.activate) { sfx('select'); it.activate(); } break; }
+      case 'back':
+        if (state.guideOpen) closeGuide();
+        else if (state.tab === 'details') { sfx('back'); setTab(state.returnTo || 'home'); }
+        else if (state.tab !== 'home') { sfx('back'); setTab('home'); }
+        else sfx('edge');
+        break;
+      case 'details': {
+        const it = nav.cur();
+        if (!state.guideOpen && it && it.game) openDetails(it.game);
+        else sfx('edge');
+        break;
+      }
+      case 'search': if (state.guideOpen) closeGuide(); setTab('search'); break;
+      case 'theme': toggleTheme(); break;
+      case 'guide': if (state.guideOpen) closeGuide(); else openGuide(); break;
+      case 'prevTab': case 'nextTab': {
+        if (state.guideOpen) break;
+        const cur = TABS.indexOf(state.tab);
+        const step = c === 'nextTab' ? 1 : -1;
+        sfx('move');
+        setTab(TABS[cur < 0 ? 0 : (cur + step + TABS.length) % TABS.length]);
+        break;
+      }
+      default: break;
+    }
+  }
+
+  // ---------- keyboard ----------
+  addEventListener('keydown', (e) => {
+    const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    const k = e.key;
+    let handled = true;
+    const typing = state.tab === 'search' && !state.guideOpen && !lightbox && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (typing && k.length === 1) { typeChar(k.toLowerCase()); e.preventDefault(); setInput('keyboard'); return; }
+    if (typing && k === 'Backspace' && state.query) { delChar(); e.preventDefault(); return; }
+    if (dirs[k]) nav.move(dirs[k]);
+    else if (k === '/' || k === 's' || k === 'S' || ((e.ctrlKey || e.metaKey) && (k === 'f' || k === 'F'))) command('search');
+    else if (k === 'i' || k === 'I') command('details');
+    else if (k === 'Enter' || k === ' ') command('activate');
+    else if (k === 'Escape' || k === 'Backspace') command('back');
+    else if (k === 't' || k === 'T') command('theme');
+    else if (k === 'g' || k === 'G' || k === 'Home' || k === 'ContextMenu') command('guide');
+    else if (k === 'q' || k === 'Q' || k === 'PageUp') command('prevTab');
+    else if (k === 'e' || k === 'E' || k === 'PageDown') command('nextTab');
+    else if (k !== 'Tab') handled = false;
+    if (handled) { e.preventDefault(); setInput('keyboard'); }
+  });
+
+  // ---------- gamepad (Xbox, DualSense, Steam Deck, etc. via the standard mapping) ----------
+  const held = {};
+  function repeat(key, on, t, fn) {
+    if (!on) { delete held[key]; return; }
+    const s = held[key];
+    if (!s) { held[key] = { next: t + 380 }; fn(); } else if (t >= s.next) { s.next = t + 110; fn(); }
+  }
+  function edge(key, on, fn) { if (on && !held[key]) fn(); held[key] = on || undefined; }
+  const BUTTONS = { 0: 'activate', 1: 'back', 2: 'details', 3: 'theme', 11: 'search', 4: 'prevTab', 5: 'nextTab', 8: 'guide', 9: 'guide', 16: 'guide' };
+  function pollPads(t) {
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+    for (const gp of pads) {
+      const btn = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+      const ax = gp.axes;
+      const dirs = {
+        up: btn(12) || ax[1] < -0.55, down: btn(13) || ax[1] > 0.55,
+        left: btn(14) || ax[0] < -0.55, right: btn(15) || ax[0] > 0.55,
+      };
+      let any = false;
+      for (const [d, on] of Object.entries(dirs)) { if (on) any = true; repeat(`${gp.index}${d}`, on, t, () => nav.move(d)); }
+      for (const [b, act] of Object.entries(BUTTONS)) {
+        const on = btn(+b);
+        if (on) any = true;
+        edge(`${gp.index}b${b}`, on, () => command(act));
+      }
+      if (any) {
+        setInput('pad');
+        const id = gp.id.toLowerCase();
+        document.body.classList.toggle('pad-ps', /054c|dualsense|dualshock|playstation|wireless controller/.test(id));
+      }
+    }
+    requestAnimationFrame(pollPads);
+  }
+  addEventListener('gamepadconnected', (e) => { toast('Controller connected', { icon: 'pad', ms: 2000 }); setInput('pad'); void e; });
+
+  // ---------- boot ----------
+  async function init() {
+    let data;
+    if (api) {
+      try { data = await api.library(); } catch (e) { data = { games: [], error: e.message }; }
+    } else {
+      data = { games: window.DEMO_GAMES || [], steamPath: null };
+    }
+    state.games = data.games || [];
+    state.steamPath = data.steamPath || null;
+    state.error = data.error || null;
+    const first = sortedGames('recent')[0];
+    state.selectedId = first ? first.appid : null;
+    render();
+    requestAnimationFrame(pollPads);
+    setInterval(() => document.querySelectorAll('.clock').forEach((c) => { c.textContent = timeStr(); }), 15000);
+    if (state.demo) toast('Demo library: run the desktop app to load your own Steam games', { ms: 5000 });
+  }
+  init();
+})();

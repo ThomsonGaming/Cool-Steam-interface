@@ -1,0 +1,54 @@
+{
+  "name": "cool-steam-interface",
+  "version": "0.1.0-beta.1",
+  "description": "A console-style (PS5 / Xbox inspired) launcher for your Steam library on PC.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:windowed": "electron . --windowed",
+    "test": "node --test test/*.test.js",
+    "dist:win": "electron-builder --win zip --x64 && node build/make-installer.js",
+    "dist:linux": "electron-builder --linux AppImage --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "resedit": "^2.0.3"
+  },
+  "author": "ThomsonGaming",
+  "homepage": "https://github.com/ThomsonGaming/Cool-Steam-interface",
+  "build": {
+    "appId": "com.thomsongaming.coolsteaminterface",
+    "productName": "Cool Steam Interface",
+    "artifactName": "Cool-Steam-Interface-${version}-win-${arch}-portable.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*",
+      "package.json",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": [
+        "zip"
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "Game",
+      "artifactName": "Cool-Steam-Interface-${version}-linux-${arch}.${ext}"
+    },
+    "afterPack": "build/after-pack.js"
+  }
+}
