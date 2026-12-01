@@ -41,3 +41,12 @@ test('scanSteamLibrary finds games across library folders and skips tools', asyn
   assert.match(byId[730].art.header, /^file:.*730_header\.jpg$/);
   assert.match(byId[1091500].art.portrait, /library_600x900\.jpg$/);
 });
+
+test('impossible numbers from Steam files become 0 (stress-test finding)', () => {
+  const { cleanNumber, cleanTime } = require('../src/steam');
+  assert.strictEqual(cleanNumber('-5'), 0);
+  assert.strictEqual(cleanNumber('abc'), 0);
+  assert.strictEqual(cleanNumber('1234'), 1234);
+  assert.strictEqual(cleanTime('99999999999999999999'), 0); // far future
+  assert.strictEqual(cleanTime('1700000000'), 1700000000);
+});

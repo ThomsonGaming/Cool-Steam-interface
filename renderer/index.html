@@ -1,23 +1,35 @@
 <!doctype html>
+<!-- index.html: the page the launcher window shows. It is only a skeleton; renderer/app.js fills it in. -->
+<!-- Styles are in styles.css. The page has no access to Node.js; it talks to the app through window.steamApi (preload.js). -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <!-- Security policy: scripts and styles only from the app itself; images also from local files, https, data: and -->
+  <!-- our csi-thumb:// thumbnails. Nothing else can be loaded or run. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: https: csi-thumb:; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cool Steam Interface</title>
   <link rel="stylesheet" href="styles.css">
 </head>
+<!-- The body class picks the style (theme-pulse / theme-nexus), current screen (view-...) and controller type. -->
 <body class="theme-pulse">
+  <!-- Full-screen background art: two layers that cross-fade, plus a shade so text stays readable. -->
   <div class="bg" aria-hidden="true">
     <div class="bg-layer"></div>
     <div class="bg-layer"></div>
     <div class="bg-shade"></div>
   </div>
+  <!-- Top bar: profile, tabs, search / store / menu icons and the clock. -->
   <header id="topbar" class="topbar"></header>
+  <!-- The current screen (Home, Library, Search, Store, game page...). -->
   <main id="screen" class="screen"></main>
+  <!-- Guide (Nexus) / Control center (Pulse). -->
   <aside id="guide" class="guide" hidden></aside>
+  <!-- Short messages and alerts; role="status" lets screen readers announce them. -->
   <div id="toast" class="toast" role="status" hidden></div>
+  <!-- Button hints along the bottom. -->
   <footer id="hints" class="hints"></footer>
+  <!-- Sample games, used only when the page is opened in a normal browser. -->
   <script src="demo-data.js"></script>
   <script src="app.js"></script>
 </body>

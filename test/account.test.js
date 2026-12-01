@@ -201,3 +201,67 @@ test('loadAchievements counts unlocked achievements and handles games without an
   assert.strictEqual((await A.loadAchievements(ID, 1, KEY, fakeFetch([['GetPlayerAchievements', { status: 400 }]]))).status, 'none');
   assert.strictEqual((await A.loadAchievements(ID, 1, KEY, fakeFetch([['GetPlayerAchievements', { status: 403 }]]))).status, 'private');
 });
+
+test('Steam being unreachable or sending HTML gives a friendly message (stress-test finding)', async () => {
+  await assert.rejects(A.loadAccountData(ID, KEY, async () => { throw new TypeError('fetch failed'); }), /Couldn’t reach Steam/);
+  await assert.rejects(A.loadAccountData(ID, KEY, async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token '<'"); } })), /unexpected response/);
+  await assert.rejects(A.verifyOpenId(new URLSearchParams(), async () => { throw new TypeError('fetch failed'); }), /Couldn’t reach Steam to confirm/);
+});
+
+test('only https avatars are passed to the UI (stress-test finding)', () => {
+  assert.strictEqual(A.toProfile({ steamid: '1', avatarfull: 'javascript:alert(1)' }).avatar, null);
+  assert.strictEqual(A.toProfile({ steamid: '1', avatarfull: 'https://avatars.steamstatic.com/a.jpg' }).avatar, 'https://avatars.steamstatic.com/a.jpg');
+});
+
+test('toProfile and joinUrl: lobbies and servers can be joined, nothing else', () => {
+  const lobby = A.toProfile({ steamid: '76561198000000011', personastate: 1, gameid: '730', gameextrainfo: 'CS2', lobbysteamid: '109775241000000001' });
+  assert.strictEqual(A.joinUrl(lobby), 'steam://joinlobby/730/109775241000000001/76561198000000011');
+  const server = A.toProfile({ steamid: '1', personastate: 1, gameid: '440', gameextrainfo: 'TF2', gameserverip: '203.0.113.5:27015' });
+  assert.strictEqual(A.joinUrl(server), 'steam://connect/203.0.113.5:27015');
+  assert.strictEqual(A.joinUrl(A.toProfile({ steamid: '1', personastate: 1, gameid: '440', gameextrainfo: 'TF2' })), null);
+  assert.strictEqual(A.joinUrl(A.toProfile({ steamid: '1', personastate: 1, gameid: '730', lobbysteamid: '0' })), null);
+  assert.strictEqual(A.joinUrl(A.toProfile({ steamid: '1', personastate: 1, gameid: '730', gameserverip: '0.0.0.0:0' })), null);
+  assert.strictEqual(A.joinUrl(A.toProfile({ steamid: '1', personastate: 1, gameid: 'x/../../', lobbysteamid: '109775241000000001' })), null); // no injection into the link
+  assert.strictEqual(A.joinUrl(A.toProfile({ steamid: '1', personastate: 1, gameid: '730', gameserverip: 'evil.com:1;rm' })), null);
+});
+
+test('loadFriends reports private and error states', async () => {
+  assert.strictEqual((await A.loadFriends(ID, KEY, fakeFetch([['GetFriendList', { status: 401 }]]))).friendsStatus, 'private');
+  assert.strictEqual((await A.loadFriends(ID, KEY, async () => { throw new TypeError('fetch failed'); })).friendsStatus, 'error');
+});
+
+test('loadAchievements returns the full list with schema details and rarity', async () => {
+  const f = fakeFetch([
+    ['GetPlayerAchievements', { json: { playerstats: { success: true, achievements: [
+      { apiname: 'A', achieved: 1, unlocktime: 1700000000 }, { apiname: 'B', achieved: 0, unlocktime: 0 }, { apiname: 'C', achieved: 0, unlocktime: 0 },
+    ] } } }],
+    ['GetSchemaForGame', { json: { game: { availableGameStats: { achievements: [
+      { name: 'A', displayName: 'First Blood', description: 'Win a round', icon: 'https://cdn/a.jpg', icongray: 'https://cdn/a_g.jpg', hidden: 0 },
+      { name: 'B', displayName: 'Secret Ending', description: 'Spoiler!', icon: 'https://cdn/b.jpg', icongray: 'javascript:x', hidden: 1 },
+    ] } } } }],
+    ['GetGlobalAchievementPercentagesForApp', { json: { achievementpercentages: { achievements: [{ name: 'A', percent: '72.5' }, { name: 'B', percent: 1.3 }, { name: 'C', percent: 'oops' }] } } }],
+  ]);
+  const r = await A.loadAchievements(ID, 730, KEY, f);
+  const byId = Object.fromEntries(r.list.map((a) => [a.id, a]));
+  assert.deepStrictEqual([r.total, r.unlocked], [3, 1]);
+  assert.deepStrictEqual([byId.A.name, byId.A.percent, byId.A.rarity, byId.A.icon], ['First Blood', 72.5, 'Common', 'https://cdn/a.jpg']);
+  assert.strictEqual(byId.B.description, 'Hidden achievement'); // not spoiled while locked
+  assert.strictEqual(byId.B.rarity, 'Ultra rare');
+  assert.strictEqual(byId.B.iconLocked, null); // non-https dropped
+  assert.strictEqual(byId.C.percent, null);
+  assert.strictEqual(byId.C.name, 'C'); // falls back to the API name
+});
+
+test('loadAchievements still works when schema and rarity are unavailable', async () => {
+  const f = fakeFetch([
+    ['GetPlayerAchievements', { json: { playerstats: { success: true, achievements: [{ apiname: 'A', name: 'Alpha', achieved: 1, unlocktime: 5 }] } } }],
+    ['GetSchemaForGame', { status: 500 }],
+    ['GetGlobalAchievementPercentagesForApp', { status: 500 }],
+  ]);
+  const r = await A.loadAchievements(ID, 730, KEY, f);
+  assert.deepStrictEqual([r.list[0].name, r.list[0].rarity], ['Alpha', null]);
+});
+
+test('rarityLabel buckets', () => {
+  assert.deepStrictEqual([2, 10, 20, 50, 90, null].map(A.rarityLabel), ['Ultra rare', 'Very rare', 'Rare', 'Uncommon', 'Common', null]);
+});
