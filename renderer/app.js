@@ -525,7 +525,7 @@
     const row = h('div', { class: 'nx-row' });
     const zTop = { items: [] };
     if (first) {
-      const big = h('button', { class: 'nx-card big' }, art(first, ['header', 'hero'], 'nx-art'),
+      const big = h('button', { class: 'nx-card big' }, art(first, ['hero', 'header'], 'nx-art'),
         h('div', { class: 'nx-label always' }, h('small', { text: 'Jump back in' }), h('strong', { text: first.name })));
       row.append(big);
       zTop.items.push({ el: big, game: first, onFocus: () => select(first), activate: () => launch(first) });

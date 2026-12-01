@@ -7,6 +7,26 @@ A console-style launcher for your **Steam library on PC**, with two looks you ca
 | **Pulse** | PlayStation 5 home screen | Deep-blue backdrop that becomes the selected game's art, a row of square game icons (the selected one grows and shows its name), a big title with a white **Play** pill, and a **Control center** that slides up from the bottom. |
 | **Nexus** | Xbox dashboard | Dark, flat tiles with green accents, a large **Jump back in** tile, a **My games & apps** tile, and a **Guide** that slides in from the left. |
 
+## Screenshots
+
+**Pulse** home: the selected game's art fills the screen, with friends online below.
+
+![Pulse home screen](docs/screenshots/pulse-home.jpg)
+
+**Nexus** home: Jump back in, friends online, Steam shortcuts and recently played.
+
+![Nexus home screen](docs/screenshots/nexus-home.jpg)
+
+| Game details with achievements | Library: installed and owned games |
+|---|---|
+| ![Game details page](docs/screenshots/nexus-details.jpg) | ![Game library](docs/screenshots/pulse-library.jpg) |
+| **Search with on-screen keyboard** | **Guide (Nexus)** |
+| ![Search](docs/screenshots/nexus-search.jpg) | ![Guide](docs/screenshots/nexus-guide.jpg) |
+| **Control center (Pulse)** | |
+| ![Control center](docs/screenshots/pulse-control-center.jpg) | |
+
+<sub>Screenshots use demo data: the games, cover art, friends and achievements are made up, and Steam's servers were simulated. With your own account you'll see your real library and Steam's artwork.</sub>
+
 Both styles include:
 
 - **Search**: type on your keyboard or use the on-screen keyboard with a controller. Initials work too, like `rdr2` or `gtav`.
