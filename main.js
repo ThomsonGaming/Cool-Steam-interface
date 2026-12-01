@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard, protocol, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard, protocol, nativeImage, Notification } = require('electron');
 const { fileURLToPath } = require('url');
 const path = require('path');
 const { scanSteamLibrary, findSteamRoot } = require('./src/steam');
@@ -184,8 +184,30 @@ ipcMain.handle('account:achievements', async (_e, appid) => {
   const id = Number(appid);
   if (!s.steamid || !key || !Number.isInteger(id) || id <= 0) return { status: 'unavailable' };
   const ck = `${s.steamid}:${id}`;
-  if (!achievementsCache.has(ck)) achievementsCache.set(ck, await account.loadAchievements(s.steamid, id, key));
-  return achievementsCache.get(ck);
+  const hit = achievementsCache.get(ck);
+  if (!hit || Date.now() - hit.at > 10 * 60 * 1000) achievementsCache.set(ck, { at: Date.now(), data: await account.loadAchievements(s.steamid, id, key) });
+  return achievementsCache.get(ck).data;
+});
+
+// Friends' status for the once-a-minute friend check. Calls closer than 30 s apart reuse the last
+// answer, to stay well inside Steam's Web API limits.
+let friendsCache = null;
+ipcMain.handle('account:friends', async () => {
+  const s = accountStore();
+  const key = s.getKey();
+  if (!s.steamid || !key) return { friends: [], friendsStatus: 'signed-out' };
+  if (friendsCache && friendsCache.steamid === s.steamid && Date.now() - friendsCache.at < 30000) return friendsCache.data;
+  const data = await account.loadFriends(s.steamid, key);
+  friendsCache = { steamid: s.steamid, at: Date.now(), data };
+  return data;
+});
+
+// Windows notifications for friend alerts while the launcher is in the background.
+ipcMain.handle('app:notify', (_e, title, body) => {
+  if (!Notification.isSupported()) return false;
+  new Notification({ title: String(title || '').slice(0, 80), body: String(body || '').slice(0, 200), silent: false,
+    icon: path.join(__dirname, 'build', 'icon.png') }).show();
+  return true;
 });
 
 ipcMain.handle('account:openWeb', async (_e, page) => {

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('steamApi', {
   freeMemory: () => webFrame.clearCache(),
   thumbs: true,
   clipboardText: () => ipcRenderer.invoke('app:clipboardText'),
+  notify: (title, body) => ipcRenderer.invoke('app:notify', title, body),
   update: {
     check: () => ipcRenderer.invoke('update:check'),
     download: () => ipcRenderer.invoke('update:download'),
@@ -31,6 +32,7 @@ contextBridge.exposeInMainWorld('steamApi', {
     dismissFirstRun: () => ipcRenderer.invoke('account:dismissFirstRun'),
     data: (force) => ipcRenderer.invoke('account:data', !!force),
     achievements: (appid) => ipcRenderer.invoke('account:achievements', appid),
+    friends: () => ipcRenderer.invoke('account:friends'),
     openWeb: (page) => ipcRenderer.invoke('account:openWeb', page),
   },
 });

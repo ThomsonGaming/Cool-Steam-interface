@@ -265,6 +265,50 @@ body.pad-ps .glyph.pad.g-y { background: #31c48d; }
 .upd-notes { white-space: pre-line; background: rgba(0, 0, 0, 0.25); border-radius: 10px; padding: 12px 14px; font-size: 14px; max-height: 200px; overflow-y: auto; }
 .spinner.big { width: 56px; height: 56px; border-width: 4px; }
 
+/* ---------- friends: join, alerts (toasts) ---------- */
+.friend-card { position: relative; }
+.friend-join { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 999px; background: #7ed957; color: #0b1230; font-size: 12px; font-weight: 700; flex: none; }
+.friend-join .ico { width: 14px; height: 14px; }
+.toast-avatar { width: 34px; height: 34px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; flex: none; background: #3a4366; font-weight: 700; }
+.toast-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.toast-text { display: flex; flex-direction: column; gap: 2px; }
+.toast-text strong { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.toast.trophy { border: 1px solid rgba(255, 200, 60, 0.6); box-shadow: 0 0 0 1px rgba(255, 200, 60, 0.2), 0 12px 40px rgba(0, 0, 0, 0.45); }
+.toast.trophy > .ico { color: #ffc83c; width: 30px; height: 30px; }
+.toast.trophy .toast-text strong { color: #ffc83c; }
+
+/* ---------- achievement lists ---------- */
+.ach-all { margin-top: 14px; display: inline-flex; align-items: center; gap: 8px; }
+.ach-all .ico { width: 18px; height: 18px; }
+.ach-head { align-items: flex-end; }
+.ach-head p { margin: 6px 0 0; }
+.ach-summary { display: flex; align-items: center; gap: 12px; margin: -6px 0 22px; max-width: 720px; }
+.ach-summary .ach-bar { flex: 1; margin: 0; }
+.ach-summary .ico { color: #ffc83c; }
+.ach-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 10px; }
+.ach-row {
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; width: 100%; min-width: 0;
+  background: rgba(255, 255, 255, 0.07); backdrop-filter: blur(14px); transition: transform 0.12s, background 0.12s, box-shadow 0.12s, outline-color 0.12s;
+}
+.ach-row.locked { opacity: 0.72; }
+.ach-icon { width: 56px; height: 56px; border-radius: 10px; overflow: hidden; flex: none; display: grid; place-items: center; background: rgba(0, 0, 0, 0.3); }
+.ach-icon img { width: 100%; height: 100%; object-fit: cover; }
+.ach-row.got .ach-icon .ico { color: #ffc83c; width: 30px; height: 30px; }
+.ach-row.locked .ach-icon img { filter: grayscale(1); }
+.ach-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ach-main strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ach-main small { color: var(--muted); font-size: 13px; line-height: 1.35; }
+.ach-prog { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.ach-prog .ach-bar { flex: 1; margin: 4px 0 0; height: 6px; }
+.ach-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; text-align: right; }
+.ach-side small { font-size: 12px; }
+.rarity { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); white-space: nowrap; }
+.rarity.r-ultra-rare { background: linear-gradient(90deg, #ffb000, #ff5bd1); color: #1a0d00; }
+.rarity.r-very-rare { background: #b06bff; color: #fff; }
+.rarity.r-rare { background: #4c8dff; color: #fff; }
+.rarity.r-uncommon { background: #2fa36b; color: #fff; }
+@media (max-width: 760px) { .ach-list { grid-template-columns: 1fr; } }
+
 /* =====================================================================
    PULSE — PS5-inspired: deep blue, square icon row, big title, pills
    ===================================================================== */
@@ -344,6 +388,9 @@ body.theme-pulse { background: #061033; }
     linear-gradient(90deg, rgba(3, 10, 38, 0.95) 0%, rgba(3, 10, 38, 0.7) 50%, rgba(3, 10, 38, 0.3) 100%),
     linear-gradient(0deg, rgba(2, 8, 30, 1) 0%, rgba(2, 8, 30, 0.4) 55%, rgba(2, 8, 30, 0) 80%);
 }
+
+.theme-pulse .ach-row.focused { background: rgba(255, 255, 255, 0.16); box-shadow: 0 0 0 3px #fff; transform: scale(1.015); }
+.theme-pulse .chip.ach-all.focused { box-shadow: 0 0 0 3px #fff, 0 0 0 7px rgba(255, 255, 255, 0.22); transform: scale(1.04); }
 
 /* Pulse "control center": slides up from the bottom */
 .theme-pulse .guide {
@@ -457,6 +504,11 @@ body.theme-nexus { background: #101010; }
 .theme-nexus .m-btn.focused { box-shadow: none; outline: 3px solid #fff; outline-offset: 3px; }
 .theme-nexus .m-btn:not(.primary).focused, .theme-nexus .m-key.focused { background: #fff; color: #111; }
 .theme-nexus .chip.filter.active { background: #fff; color: #111; }
+
+.theme-nexus .ach-row { border-radius: 6px; background: rgba(40, 40, 40, 0.85); outline: 3px solid transparent; outline-offset: 2px; }
+.theme-nexus .ach-row.focused { outline-color: #fff; background: rgba(60, 60, 60, 0.95); }
+.theme-nexus .ach-icon { border-radius: 4px; }
+.theme-nexus .friend-join { border-radius: 4px; background: var(--nx-green-hi); }
 
 /* Nexus guide: slides in from the left */
 .theme-nexus .guide {

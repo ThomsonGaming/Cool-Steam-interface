@@ -226,6 +226,10 @@ async function callApi(pathname, params, key, fetchImpl = fetch) {
 }
 
 function toProfile(p) {
+  const gameId = /^\d{1,10}$/.test(String(p.gameid || '')) ? Number(p.gameid) : null;
+  // A joinable lobby (lobbysteamid) or game server (gameserverip) is only reported while the friend's game allows it.
+  const lobby = /^\d{15,20}$/.test(String(p.lobbysteamid || '')) && p.lobbysteamid !== '0' ? String(p.lobbysteamid) : null;
+  const server = /^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$/.test(String(p.gameserverip || '')) && !String(p.gameserverip).startsWith('0.0.0.0') ? String(p.gameserverip) : null;
   return {
     steamid: p.steamid,
     name: p.personaname || 'Steam user',
@@ -233,8 +237,38 @@ function toProfile(p) {
     state: Number(p.personastate || 0),
     status: p.gameextrainfo ? `Playing ${p.gameextrainfo}` : PERSONA[Number(p.personastate) || 0] || 'Online',
     playing: p.gameextrainfo || null,
+    gameId,
+    lobby: gameId ? lobby : null,
+    server: gameId ? server : null,
     isPublic: p.communityvisibilitystate === 3,
   };
+}
+
+/** Steam link that joins a friend's game, or null if there's nothing to join. */
+function joinUrl(friend) {
+  if (!friend || !friend.gameId) return null;
+  if (friend.lobby) return `steam://joinlobby/${friend.gameId}/${friend.lobby}/${friend.steamid}`;
+  if (friend.server) return `steam://connect/${friend.server}`;
+  return null;
+}
+
+const sortFriends = (list) => list.sort((a, b) => (!!b.playing - !!a.playing) || ((b.state > 0) - (a.state > 0)) || a.name.localeCompare(b.name));
+
+/** Friends and their current status (also used for the once-a-minute friend check). */
+async function loadFriends(steamid, key, fetchImpl = fetch) {
+  let ids;
+  try {
+    const j = await callApi('/ISteamUser/GetFriendList/v1/', { steamid, relationship: 'friend' }, key, fetchImpl);
+    ids = ((j.friendslist && j.friendslist.friends) || []).map((f) => f.steamid);
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) return { friends: [], friendsStatus: 'private' };
+    return { friends: [], friendsStatus: 'error' };
+  }
+  try {
+    return { friends: sortFriends(await getSummaries(ids, key, fetchImpl)), friendsStatus: 'ok' };
+  } catch {
+    return { friends: [], friendsStatus: 'error' };
+  }
 }
 
 async function getSummaries(ids, key, fetchImpl) {
@@ -254,10 +288,10 @@ async function validateKey(key, steamid, fetchImpl = fetch) {
 
 /** Profile, owned games and friends. Private parts come back with status 'private' instead of failing. */
 async function loadAccountData(steamid, key, fetchImpl = fetch) {
-  const [profiles, owned, friendIds] = await Promise.allSettled([
+  const [profiles, owned, friends] = await Promise.allSettled([
     getSummaries([steamid], key, fetchImpl),
     callApi('/IPlayerService/GetOwnedGames/v1/', { steamid, include_appinfo: 1, include_played_free_games: 1 }, key, fetchImpl),
-    callApi('/ISteamUser/GetFriendList/v1/', { steamid, relationship: 'friend' }, key, fetchImpl),
+    loadFriends(steamid, key, fetchImpl),
   ]);
   if (profiles.status === 'rejected') throw profiles.reason; // bad key or Steam down: nothing else will work
   const profile = profiles.value[0] || null;
@@ -277,29 +311,77 @@ async function loadAccountData(steamid, key, fetchImpl = fetch) {
     }
   } else result.ownedStatus = owned.reason.status === 401 || owned.reason.status === 403 ? 'private' : 'error';
 
-  if (friendIds.status === 'fulfilled') {
-    const ids = ((friendIds.value.friendslist && friendIds.value.friendslist.friends) || []).map((f) => f.steamid);
-    try {
-      result.friends = (await getSummaries(ids, key, fetchImpl))
-        .sort((a, b) => (!!b.playing - !!a.playing) || ((b.state > 0) - (a.state > 0)) || a.name.localeCompare(b.name));
-    } catch { result.friendsStatus = 'error'; }
-  } else result.friendsStatus = friendIds.reason.status === 401 || friendIds.reason.status === 403 ? 'private' : 'error';
+  if (friends.status === 'fulfilled') Object.assign(result, friends.value);
+  else result.friendsStatus = 'error';
 
   return result;
 }
 
+/** Rarity label from the share of all players who have an achievement. */
+function rarityLabel(percent) {
+  if (percent == null) return null;
+  if (percent < 5) return 'Ultra rare';
+  if (percent < 15) return 'Very rare';
+  if (percent < 35) return 'Rare';
+  if (percent < 60) return 'Uncommon';
+  return 'Common';
+}
+
+/**
+ * Every achievement for a game: the player's progress, plus names, icons and descriptions from the
+ * game's schema and how many players worldwide have each one. Schema and rarity are optional extras.
+ */
 async function loadAchievements(steamid, appid, key, fetchImpl = fetch) {
   try {
-    const j = await callApi('/ISteamUserStats/GetPlayerAchievements/v1/', { steamid, appid, l: 'english' }, key, fetchImpl);
-    const ps = j.playerstats || {};
+    const [player, schema, global] = await Promise.allSettled([
+      callApi('/ISteamUserStats/GetPlayerAchievements/v1/', { steamid, appid, l: 'english' }, key, fetchImpl),
+      callApi('/ISteamUserStats/GetSchemaForGame/v2/', { appid, l: 'english' }, key, fetchImpl),
+      callApi('/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/', { gameid: appid }, key, fetchImpl),
+    ]);
+    if (player.status === 'rejected') throw player.reason;
+    const ps = player.value.playerstats || {};
     if (!ps.success || !Array.isArray(ps.achievements) || !ps.achievements.length) return { status: 'none' };
-    const got = ps.achievements.filter((a) => Number(a.achieved) === 1);
+
+    const info = new Map();
+    if (schema.status === 'fulfilled') {
+      const list = (((schema.value.game || {}).availableGameStats || {}).achievements) || [];
+      for (const a of list) info.set(a.name, a);
+    }
+    const rarity = new Map();
+    if (global.status === 'fulfilled') {
+      const list = ((global.value.achievementpercentages || {}).achievements) || [];
+      for (const a of list) {
+        const pct = Number(a.percent);
+        if (Number.isFinite(pct)) rarity.set(a.name, Math.max(0, Math.min(100, pct)));
+      }
+    }
+
+    const list = ps.achievements.map((a) => {
+      const meta = info.get(a.apiname) || {};
+      const achieved = Number(a.achieved) === 1;
+      const hidden = Number(meta.hidden) === 1;
+      const percent = rarity.has(a.apiname) ? rarity.get(a.apiname) : null;
+      return {
+        id: a.apiname,
+        name: meta.displayName || a.name || a.apiname,
+        // Hidden achievements keep their secret until unlocked, like in Steam.
+        description: hidden && !achieved ? 'Hidden achievement' : (meta.description || a.description || ''),
+        hidden,
+        icon: httpsUrl(meta.icon),
+        iconLocked: httpsUrl(meta.icongray),
+        achieved,
+        unlockedAt: achieved ? cleanTime(a.unlocktime) : 0,
+        percent,
+        rarity: rarityLabel(percent),
+      };
+    });
+    const got = list.filter((a) => a.achieved);
     return {
       status: 'ok',
-      total: ps.achievements.length,
+      total: list.length,
       unlocked: got.length,
-      recent: got.sort((a, b) => b.unlocktime - a.unlocktime).slice(0, 3)
-        .map((a) => ({ name: a.name || a.apiname, description: a.description || '', unlockedAt: Number(a.unlocktime || 0) })),
+      recent: got.slice().sort((a, b) => b.unlockedAt - a.unlockedAt).slice(0, 3),
+      list,
     };
   } catch (e) {
     if (e.status === 400) return { status: 'none' }; // game has no achievements/stats
@@ -320,5 +402,8 @@ module.exports = {
   validateKey,
   loadAccountData,
   loadAchievements,
+  loadFriends,
+  joinUrl,
+  rarityLabel,
   toProfile,
 };
