@@ -27,7 +27,7 @@ Manage it from your avatar in the top bar, or **Account** in the Guide / Control
 
 ## Download (Windows)
 
-**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.2.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.2.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
+**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.3.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.3.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
 
 Builds may also appear on the [Releases page](https://github.com/ThomsonGaming/Cool-Steam-interface/releases):
 

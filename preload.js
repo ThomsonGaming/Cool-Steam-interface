@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('steamApi', {
   library: () => ipcRenderer.invoke('steam:library'),
@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('steamApi', {
   open: (url) => ipcRenderer.invoke('steam:open', url),
   quit: () => ipcRenderer.invoke('app:quit'),
   minimize: () => ipcRenderer.invoke('app:minimize'),
+  // Drops decoded images and other caches the page no longer shows.
+  freeMemory: () => webFrame.clearCache(),
+  thumbs: true,
   clipboardText: () => ipcRenderer.invoke('app:clipboardText'),
   update: {
     check: () => ipcRenderer.invoke('update:check'),

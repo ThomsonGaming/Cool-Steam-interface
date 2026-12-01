@@ -122,9 +122,18 @@
   ];
   const artCache = new Map(); // key -> working url | null (nothing works)
 
-  function artSources(g, kinds) {
+  // Tile sizes in pixels (about 2x the on-screen size, for high-DPI screens).
+  const THUMB_WIDTH = { portrait: 360, header: 600 };
+  function artSources(g, kinds, thumb) {
     const out = [];
     for (const k of kinds) {
+      // In the desktop app, tiles use small thumbnails instead of full-size art: a 600x900 cover
+      // takes ~2 MB of memory once drawn, and big libraries draw hundreds of them.
+      if (thumb && api && api.thumbs && THUMB_WIDTH[k]) {
+        if (g.art && g.art[k]) out.push(`csi-thumb://local/${g.appid}/${k}?w=${THUMB_WIDTH[k]}`);
+        out.push(`csi-thumb://cdn/${g.appid}/${k}?w=${THUMB_WIDTH[k]}`);
+        continue;
+      }
       if (g.art && g.art[k]) out.push(g.art[k]);
       for (const c of CDNS) out.push(c(g.appid) + ART_FILES[k]);
     }
@@ -154,7 +163,10 @@
     img.src = list[0];
     return img;
   }
-  const art = (g, kinds, cls) => chainImg(`${g.appid}:${kinds.join()}`, artSources(g, kinds), cls, '', () => placeholder(g, cls), cls !== 'bg-img');
+  const art = (g, kinds, cls) => {
+    const tile = cls !== 'bg-img';
+    return chainImg(`${g.appid}:${kinds.join()}:${tile ? 't' : 'f'}`, artSources(g, kinds, tile), cls, '', () => placeholder(g, cls), tile);
+  };
   const titleArt = (g, cls) => chainImg(`${g.appid}:logo`, artSources(g, ['logo']), `${cls}-logo`, g.name, () => h('h1', { class: `${cls}-text`, text: g.name }));
 
   // ---------- formatting ----------
@@ -388,7 +400,7 @@
     softRender();
   }
   /** Re-render after background data arrives, without interrupting the menu or a screenshot. */
-  function softRender() { if (!state.guideOpen && !lightbox) render(); }
+  function softRender() { if (!state.guideOpen && !lightbox && !sleeping) render(); }
 
   /** "Friends online" row (both styles). Returns null when nobody is online. */
   function friendsSection(titleCls) {
@@ -636,10 +648,11 @@
     state.query ? null : h('span', { class: 's-ph', text: 'Search your games' }),
   ].filter(Boolean);
   function searchResults() {
-    const results = searchGames(state.query);
+    // Before typing, show recent games rather than drawing the whole library.
+    const results = state.query ? searchGames(state.query) : installedGames().slice(0, 30);
     const heading = state.query
       ? `${results.length} ${results.length === 1 ? 'result' : 'results'} for “${state.query.trim()}”`
-      : 'All games';
+      : 'Recently played';
     if (!results.length) return { heading, els: [h('p', { class: 's-empty', text: 'No games match. Try fewer letters or the initials, like “rdr2”.' })], zone: null };
     const [grid, zone] = gameGrid(results);
     return { heading, els: [grid], zone };
@@ -651,6 +664,7 @@
     $('#s-results').replaceChildren(...els);
     mainZones = [mainZones[0], mainZones[1], ...(zone ? [zone] : [])];
     nav.set(mainZones, { z: nav.z, i: nav.i });
+    trimMemorySoon();
   }
 
   function renderSearch(scr) {
@@ -958,6 +972,15 @@
     if (state.modal) drawModal(true);
     else nav.set(mainZones, state.pos[state.tab] || { z: 1, i: 0 });
     setBackground(currentGame());
+    trimMemorySoon();
+  }
+  // After the screen changes, let Chromium drop images the old screen used (they're cheap to
+  // reload from thumbnails). Without this, browsing a big library keeps growing memory.
+  let trimTimer;
+  function trimMemorySoon() {
+    if (!api || !api.freeMemory) return;
+    clearTimeout(trimTimer);
+    trimTimer = setTimeout(() => api.freeMemory(), 1500);
   }
   function setTab(id) {
     if (state.tab === id) return;
@@ -1369,6 +1392,26 @@
     requestAnimationFrame(pollPads);
   }
   addEventListener('gamepadconnected', (e) => { toast('Controller connected', { icon: 'pad', ms: 2000 }); setInput('pad'); void e; });
+
+  // ---------- memory: let go of images while a game is running ----------
+  // When the launcher is minimized or covered by a game, clear the screen and Chromium's image
+  // cache so the game gets the memory; redraw when the player comes back.
+  let sleeping = false;
+  document.addEventListener('visibilitychange', () => {
+    if (!api) return;
+    if (document.hidden && !sleeping) {
+      sleeping = true;
+      $('#screen').replaceChildren();
+      document.querySelectorAll('.bg-layer').forEach((l) => l.replaceChildren());
+      bgCurrent = null;
+      if (state.guideOpen) { state.guideOpen = false; $('#guide').hidden = true; }
+      if (lightbox) { lightbox = null; const el = $('#lightbox'); if (el) el.remove(); }
+      setTimeout(() => { if (sleeping && api.freeMemory) api.freeMemory(); }, 500);
+    } else if (!document.hidden && sleeping) {
+      sleeping = false;
+      render();
+    }
+  });
 
   // ---------- boot ----------
   async function init() {

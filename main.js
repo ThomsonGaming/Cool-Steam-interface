@@ -1,10 +1,15 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard, protocol, nativeImage } = require('electron');
+const { fileURLToPath } = require('url');
 const path = require('path');
 const { scanSteamLibrary, findSteamRoot } = require('./src/steam');
 const account = require('./src/account');
 const updater = require('./src/updater');
 const { fetchAppDetails } = require('./src/store');
+
+// csi-thumb:// serves small copies of game art for tiles, so the UI doesn't keep hundreds of
+// full-size (600x900) covers decoded in memory. Must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([{ scheme: 'csi-thumb', privileges: { standard: true, secure: true } }]);
 
 // Only steam:// links are allowed out of the UI.
 const STEAM_URL = /^steam:\/\/[\w\-/.:?=&%]+$/i;
@@ -37,7 +42,61 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
-ipcMain.handle('steam:library', () => scanSteamLibrary());
+// appid -> { portrait, header, hero } file paths from Steam's own art cache (set by the last scan)
+let artIndex = new Map();
+ipcMain.handle('steam:library', async () => {
+  const result = await scanSteamLibrary();
+  artIndex = new Map(result.games.map((g) => [g.appid,
+    Object.fromEntries(Object.entries(g.art || {}).map(([k, v]) => [k, fileURLToPath(v)]))]));
+  return result;
+});
+
+// ---------- tile thumbnails (memory use, see the LowLevelFatalError report) ----------
+const THUMB_KINDS = { portrait: 'library_600x900.jpg', header: 'header.jpg' };
+const CDN = [
+  (id) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/`,
+  (id) => `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${id}/`,
+];
+const thumbs = new Map(); // key -> JPEG Buffer, oldest evicted first
+const MAX_THUMBS = 1500;
+async function makeThumb(source, appid, kind, width) {
+  let img = null;
+  if (source === 'local') {
+    const file = (artIndex.get(appid) || {})[kind];
+    if (file) img = nativeImage.createFromPath(file);
+  } else {
+    for (const base of CDN) {
+      try {
+        const res = await fetch(base(appid) + THUMB_KINDS[kind], { signal: AbortSignal.timeout(10000) });
+        if (res.ok) { img = nativeImage.createFromBuffer(Buffer.from(await res.arrayBuffer())); if (!img.isEmpty()) break; }
+      } catch { /* try the next host */ }
+    }
+  }
+  if (!img || img.isEmpty()) return null;
+  const { width: w } = img.getSize();
+  return (w > width ? img.resize({ width, quality: 'good' }) : img).toJPEG(82);
+}
+function registerThumbProtocol() {
+  // csi-thumb://local/<appid>/<portrait|header>?w=360  (or csi-thumb://cdn/...)
+  protocol.handle('csi-thumb', async (req) => {
+    const u = new URL(req.url);
+    const [, idStr, kind] = u.pathname.split('/');
+    const appid = Number(idStr);
+    const width = Math.min(Math.max(parseInt(u.searchParams.get('w'), 10) || 360, 64), 1200);
+    if (!['local', 'cdn'].includes(u.hostname) || !Number.isInteger(appid) || appid <= 0 || !THUMB_KINDS[kind]) return new Response(null, { status: 400 });
+    const key = `${u.hostname}:${appid}:${kind}:${width}`;
+    let buf = thumbs.get(key);
+    if (buf === undefined) {
+      buf = await makeThumb(u.hostname, appid, kind, width);
+      if (u.hostname === 'local' || buf) { // don't remember network failures
+        thumbs.set(key, buf);
+        if (thumbs.size > MAX_THUMBS) thumbs.delete(thumbs.keys().next().value);
+      }
+    }
+    if (!buf) return new Response(null, { status: 404 });
+    return new Response(buf, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'max-age=604800' } });
+  });
+}
 
 ipcMain.handle('steam:details', (_e, appid) => fetchAppDetails(appid));
 
@@ -176,5 +235,5 @@ ipcMain.handle('app:minimize', (e) => {
   if (win && !win.isMinimized()) win.minimize();
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => { registerThumbProtocol(); createWindow(); });
 app.on('window-all-closed', () => app.quit());
