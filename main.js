@@ -1,0 +1,47 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const path = require('path');
+const { scanSteamLibrary } = require('./src/steam');
+
+// Only steam:// links are allowed out of the UI.
+const STEAM_URL = /^steam:\/\/[\w\-/.:?=&%]+$/i;
+
+function createWindow() {
+  const windowed = process.argv.includes('--windowed');
+  const win = new BrowserWindow({
+    width: 1600,
+    height: 900,
+    fullscreen: !windowed,
+    backgroundColor: '#05070d',
+    autoHideMenuBar: true,
+    title: 'Cool Steam Interface',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  win.webContents.on('before-input-event', (_e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11') win.setFullScreen(!win.isFullScreen());
+  });
+  // Never let the UI navigate away or open new windows.
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+ipcMain.handle('steam:library', () => scanSteamLibrary());
+
+ipcMain.handle('steam:open', async (_e, url) => {
+  if (typeof url !== 'string' || !STEAM_URL.test(url)) throw new Error('Blocked URL');
+  await shell.openExternal(url);
+  return true;
+});
+
+ipcMain.handle('app:quit', () => app.quit());
+
+app.whenReady().then(createWindow);
+app.on('window-all-closed', () => app.quit());

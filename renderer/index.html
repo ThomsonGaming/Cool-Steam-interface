@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cool Steam Interface</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="theme-pulse">
+  <div class="bg" aria-hidden="true">
+    <div class="bg-layer"></div>
+    <div class="bg-layer"></div>
+    <div class="bg-shade"></div>
+  </div>
+  <header id="topbar" class="topbar"></header>
+  <main id="screen" class="screen"></main>
+  <aside id="guide" class="guide" hidden></aside>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <footer id="hints" class="hints"></footer>
+  <script src="demo-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

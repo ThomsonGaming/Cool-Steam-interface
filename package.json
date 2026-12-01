@@ -1,0 +1,15 @@
+{
+  "name": "cool-steam-interface",
+  "version": "0.1.0",
+  "description": "A console-style (PS5 / Xbox inspired) launcher for your Steam library on PC.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:windowed": "electron . --windowed",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
