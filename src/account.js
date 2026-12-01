@@ -10,7 +10,10 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
-const { parseVdf } = require('./steam');
+const { parseVdf, cleanNumber, cleanTime } = require('./steam');
+
+// Only https images from Steam are passed on to the UI.
+const httpsUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null);
 
 const STEAM_OPENID = 'https://steamcommunity.com/openid/login';
 const OPENID_NS = 'http://specs.openid.net/auth/2.0';
@@ -89,13 +92,17 @@ async function verifyOpenId(params, fetchImpl = fetch) {
   const body = new URLSearchParams();
   for (const [k, v] of params) if (k.startsWith('openid.')) body.set(k, v);
   body.set('openid.mode', 'check_authentication');
-  const res = await fetchImpl(STEAM_OPENID, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-    signal: AbortSignal.timeout(15000),
-  });
-  return /(^|\n)is_valid\s*:\s*true\s*($|\n)/.test(await res.text());
+  try {
+    const res = await fetchImpl(STEAM_OPENID, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    return /(^|\n)is_valid\s*:\s*true\s*($|\n)/.test(await res.text());
+  } catch {
+    throw new Error('Couldn’t reach Steam to confirm the sign-in. Check your internet connection and try again.');
+  }
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -196,20 +203,33 @@ function createAccountStore(file, safeStorage) {
 async function callApi(pathname, params, key, fetchImpl = fetch) {
   const u = new URL(API_BASE + pathname);
   for (const [k, v] of Object.entries({ ...params, key, format: 'json' })) u.searchParams.set(k, String(v));
-  const res = await fetchImpl(u.toString(), { signal: AbortSignal.timeout(15000) });
+  let res;
+  try {
+    res = await fetchImpl(u.toString(), { signal: AbortSignal.timeout(15000) });
+  } catch {
+    const e = new Error('Couldn’t reach Steam. Check your internet connection and try again.');
+    e.status = 0;
+    throw e;
+  }
   if (!res.ok) {
     const e = new Error(res.status === 403 ? 'Steam rejected the Web API key.' : res.status === 401 ? 'This information is private.' : `Steam Web API returned ${res.status}.`);
     e.status = res.status;
     throw e;
   }
-  return res.json();
+  try {
+    return await res.json();
+  } catch {
+    const e = new Error('Steam sent an unexpected response. Please try again later.');
+    e.status = 502;
+    throw e;
+  }
 }
 
 function toProfile(p) {
   return {
     steamid: p.steamid,
     name: p.personaname || 'Steam user',
-    avatar: p.avatarfull || p.avatarmedium || p.avatar || null,
+    avatar: httpsUrl(p.avatarfull) || httpsUrl(p.avatarmedium) || httpsUrl(p.avatar),
     state: Number(p.personastate || 0),
     status: p.gameextrainfo ? `Playing ${p.gameextrainfo}` : PERSONA[Number(p.personastate) || 0] || 'Online',
     playing: p.gameextrainfo || null,
@@ -251,8 +271,8 @@ async function loadAccountData(steamid, key, fetchImpl = fetch) {
       result.owned = games.map((g) => ({
         appid: Number(g.appid),
         name: g.name || `App ${g.appid}`,
-        playtime: Number(g.playtime_forever || 0),
-        lastPlayed: Number(g.rtime_last_played || 0),
+        playtime: cleanNumber(g.playtime_forever),
+        lastPlayed: cleanTime(g.rtime_last_played),
       }));
     }
   } else result.ownedStatus = owned.reason.status === 401 || owned.reason.status === 403 ? 'private' : 'error';

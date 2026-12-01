@@ -57,6 +57,11 @@ function parseVdf(text) {
   return obj();
 }
 
+// Steam's files are only trusted for sensible values: negative sizes and dates in the future
+// (corrupt or edited manifests) become 0 instead of reaching the screen.
+const cleanNumber = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+const cleanTime = (v) => { const n = cleanNumber(v); return n <= Date.now() / 1000 + 86400 ? Math.floor(n) : 0; };
+
 const exists = (f) => fsp.access(f).then(() => true, () => false);
 
 function windowsSteamPath() {
@@ -161,9 +166,9 @@ async function scanSteamLibrary() {
           appid,
           name,
           installed: (flags & 4) === 4,
-          size: Number(st.sizeondisk || 0),
-          lastPlayed: Number(st.lastplayed || 0),
-          lastUpdated: Number(st.lastupdated || 0),
+          size: cleanNumber(st.sizeondisk),
+          lastPlayed: cleanTime(st.lastplayed),
+          lastUpdated: cleanTime(st.lastupdated),
           library: lib,
         });
       } catch { /* unreadable manifest */ }
@@ -175,4 +180,4 @@ async function scanSteamLibrary() {
   return { steamPath: root, games: list };
 }
 
-module.exports = { parseVdf, scanSteamLibrary, findSteamRoot };
+module.exports = { parseVdf, scanSteamLibrary, findSteamRoot, cleanNumber, cleanTime };

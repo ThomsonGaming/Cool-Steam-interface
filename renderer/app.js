@@ -170,13 +170,17 @@
   const titleArt = (g, cls) => chainImg(`${g.appid}:logo`, artSources(g, ['logo']), `${cls}-logo`, g.name, () => h('h1', { class: `${cls}-text`, text: g.name }));
 
   // ---------- formatting ----------
+  // Backstops for odd data: unknown sizes and impossible dates show nothing rather than "Invalid Date".
+  const validTime = (sec) => Number.isFinite(sec) && sec > 0 && sec <= Date.now() / 1000 + 86400;
+  /** Image addresses from outside data: only https, local files, our thumbnails or inline images. */
+  const safeImg = (u) => (typeof u === 'string' && /^(https:|file:|csi-thumb:|data:image\/)/i.test(u) ? u : null);
   function fmtSize(b) {
-    if (!b) return null;
+    if (!(b > 0)) return null;
     const gb = b / 1073741824;
     return gb >= 1 ? `${gb.toFixed(gb >= 100 ? 0 : 1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`;
   }
   function fmtAgo(sec) {
-    if (!sec) return null;
+    if (!validTime(sec)) return null;
     const d = Date.now() / 1000 - sec;
     if (d < 3600) return 'Played just now';
     if (d < 86400) return `Played ${Math.floor(d / 3600)} h ago`;
@@ -369,8 +373,8 @@
   function avatarEl(cls = 'avatar', who = identity()) {
     const el = h('div', { class: cls });
     const initial = (who.name || 'P').trim().charAt(0).toUpperCase() || 'P';
-    if (who.avatar) {
-      const img = h('img', { src: who.avatar, alt: '', draggable: 'false' });
+    if (safeImg(who.avatar)) {
+      const img = h('img', { src: safeImg(who.avatar), alt: '', draggable: 'false' });
       img.addEventListener('error', () => { el.textContent = initial; });
       el.append(img);
     } else el.textContent = initial;
@@ -713,7 +717,7 @@
     sfx('select');
     render();
   }
-  const fmtDate = (sec) => (sec ? new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : null);
+  const fmtDate = (sec) => (validTime(sec) ? new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : null);
 
   function renderDetails(scr, g) {
     loadStoreInfo(g);
@@ -775,7 +779,7 @@
 
     const zones = [zAct];
     const body = h('div', { class: 'd-body' });
-    const shots = info ? info.screenshots : [];
+    const shots = info ? info.screenshots.filter((x) => safeImg(x.thumb) && safeImg(x.full)) : [];
     if (shots.length) {
       const row = h('div', { class: 'd-shots' });
       const zShots = { items: [] };

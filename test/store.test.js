@@ -14,7 +14,7 @@ test('parseAppDetails keeps the fields the details page uses', () => {
     genres: [{ id: '1', description: 'Action' }, { id: '3', description: 'RPG' }],
     release_date: { coming_soon: false, date: '24 Feb, 2022' },
     metacritic: { score: 94 },
-    screenshots: Array.from({ length: 12 }, (_, i) => ({ id: i, path_thumbnail: `t${i}.jpg`, path_full: `f${i}.jpg` })),
+    screenshots: [{ id: 99, path_thumbnail: 'javascript:alert(1)', path_full: 'https://x/f.jpg' }, ...Array.from({ length: 12 }, (_, i) => ({ id: i, path_thumbnail: `https://cdn.example/t${i}.jpg`, path_full: `https://cdn.example/f${i}.jpg` }))],
   } } };
   const d = parseAppDetails(json, 1245620);
   assert.strictEqual(d.description, 'An action RPG.');
@@ -22,7 +22,7 @@ test('parseAppDetails keeps the fields the details page uses', () => {
   assert.strictEqual(d.releaseDate, '24 Feb, 2022');
   assert.strictEqual(d.metacritic, 94);
   assert.strictEqual(d.screenshots.length, 8);
-  assert.deepStrictEqual(d.screenshots[0], { thumb: 't0.jpg', full: 'f0.jpg' });
+  assert.deepStrictEqual(d.screenshots[0], { thumb: 'https://cdn.example/t0.jpg', full: 'https://cdn.example/f0.jpg' }); // non-https entry dropped
 });
 
 test('parseAppDetails returns null for unknown or failed apps', () => {

@@ -201,3 +201,14 @@ test('loadAchievements counts unlocked achievements and handles games without an
   assert.strictEqual((await A.loadAchievements(ID, 1, KEY, fakeFetch([['GetPlayerAchievements', { status: 400 }]]))).status, 'none');
   assert.strictEqual((await A.loadAchievements(ID, 1, KEY, fakeFetch([['GetPlayerAchievements', { status: 403 }]]))).status, 'private');
 });
+
+test('Steam being unreachable or sending HTML gives a friendly message (stress-test finding)', async () => {
+  await assert.rejects(A.loadAccountData(ID, KEY, async () => { throw new TypeError('fetch failed'); }), /Couldn’t reach Steam/);
+  await assert.rejects(A.loadAccountData(ID, KEY, async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token '<'"); } })), /unexpected response/);
+  await assert.rejects(A.verifyOpenId(new URLSearchParams(), async () => { throw new TypeError('fetch failed'); }), /Couldn’t reach Steam to confirm/);
+});
+
+test('only https avatars are passed to the UI (stress-test finding)', () => {
+  assert.strictEqual(A.toProfile({ steamid: '1', avatarfull: 'javascript:alert(1)' }).avatar, null);
+  assert.strictEqual(A.toProfile({ steamid: '1', avatarfull: 'https://avatars.steamstatic.com/a.jpg' }).avatar, 'https://avatars.steamstatic.com/a.jpg');
+});

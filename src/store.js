@@ -23,7 +23,9 @@ function parseAppDetails(json, appid) {
     genres: (d.genres || []).map((g) => g.description).filter(Boolean),
     releaseDate: (d.release_date && d.release_date.date) || null,
     metacritic: (d.metacritic && d.metacritic.score) || null,
-    screenshots: (d.screenshots || []).slice(0, 8).map((s) => ({ thumb: s.path_thumbnail, full: s.path_full })),
+    screenshots: (d.screenshots || [])
+      .filter((s) => s && /^https:\/\//i.test(s.path_thumbnail || '') && /^https:\/\//i.test(s.path_full || ''))
+      .slice(0, 8).map((s) => ({ thumb: s.path_thumbnail, full: s.path_full })),
   };
 }
 
