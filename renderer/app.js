@@ -74,6 +74,7 @@
     sort: load('sort', 'recent'),
     input: 'keyboard',
     pos: {},
+    padType: 'xbox', // 'xbox' | 'ps': which button symbols to show (#3)
     demo: !api,
     query: '',
     detailsId: null,
@@ -137,11 +138,12 @@
     }, h('span', { text: g.name }));
   }
   /** Image that walks through local cache -> CDNs, then falls back to `fallback()`. */
-  function chainImg(key, srcs, cls, alt, fallback) {
+  function chainImg(key, srcs, cls, alt, fallback, lazy) {
     const known = artCache.get(key);
     if (known === null) return fallback();
     const list = known ? [known] : srcs;
-    const img = h('img', { class: cls, alt: alt || '', draggable: 'false', decoding: 'async' });
+    // Tiles load lazily so a big library doesn't request every cover at once (#4).
+    const img = h('img', { class: cls, alt: alt || '', draggable: 'false', decoding: 'async', loading: lazy ? 'lazy' : null });
     let i = 0;
     img.addEventListener('load', () => artCache.set(key, img.src));
     img.addEventListener('error', () => {
@@ -151,7 +153,7 @@
     img.src = list[0];
     return img;
   }
-  const art = (g, kinds, cls) => chainImg(`${g.appid}:${kinds.join()}`, artSources(g, kinds), cls, '', () => placeholder(g, cls));
+  const art = (g, kinds, cls) => chainImg(`${g.appid}:${kinds.join()}`, artSources(g, kinds), cls, '', () => placeholder(g, cls), cls !== 'bg-img');
   const titleArt = (g, cls) => chainImg(`${g.appid}:logo`, artSources(g, ['logo']), `${cls}-logo`, g.name, () => h('h1', { class: `${cls}-text`, text: g.name }));
 
   // ---------- formatting ----------
@@ -618,17 +620,38 @@
     q = q.replace(/^\s+/, '').replace(/\s{2,}/g, ' ').slice(0, 40);
     if (q === state.query) return;
     state.query = q;
-    render();
+    // Typing only rebuilds the results, not the whole page (#4).
+    if (state.tab === 'search' && $('#s-results') && !state.modal && !state.guideOpen) updateSearch();
+    else render();
   }
   const typeChar = (c) => setQuery(state.query + c);
   const delChar = () => setQuery(state.query.slice(0, -1));
 
+  const searchFieldParts = () => [
+    h('span', { class: 's-query', text: state.query }),
+    h('span', { class: 's-caret' }),
+    state.query ? null : h('span', { class: 's-ph', text: 'Search your games' }),
+  ].filter(Boolean);
+  function searchResults() {
+    const results = searchGames(state.query);
+    const heading = state.query
+      ? `${results.length} ${results.length === 1 ? 'result' : 'results'} for “${state.query.trim()}”`
+      : 'All games';
+    if (!results.length) return { heading, els: [h('p', { class: 's-empty', text: 'No games match. Try fewer letters or the initials, like “rdr2”.' })], zone: null };
+    const [grid, zone] = gameGrid(results);
+    return { heading, els: [grid], zone };
+  }
+  function updateSearch() {
+    $('.s-text').replaceChildren(...searchFieldParts());
+    const { heading, els, zone } = searchResults();
+    $('#s-heading').textContent = heading;
+    $('#s-results').replaceChildren(...els);
+    mainZones = [mainZones[0], mainZones[1], ...(zone ? [zone] : [])];
+    nav.set(mainZones, { z: nav.z, i: nav.i });
+  }
+
   function renderSearch(scr) {
-    const field = h('div', { class: 's-field' }, icon('search'),
-      h('span', { class: 's-text' },
-        h('span', { class: 's-query', text: state.query }),
-        h('span', { class: 's-caret' }),
-        state.query ? null : h('span', { class: 's-ph', text: 'Search your games' })));
+    const field = h('div', { class: 's-field' }, icon('search'), h('span', { class: 's-text' }, ...searchFieldParts()));
     const kb = h('div', { class: 's-kb' });
     const zKb = { items: [], cols: 10 };
     const keys = [...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => ({ label: c.toUpperCase(), act: () => typeChar(c) }));
@@ -643,28 +666,21 @@
       zKb.items.push({ el: b, activate: k.act });
     });
 
-    const results = searchGames(state.query);
-    const heading = state.query
-      ? `${results.length} ${results.length === 1 ? 'result' : 'results'} for “${state.query.trim()}”`
-      : 'All games';
-    scr.append(h('div', { class: 's-top' }, field, kb), h('h2', { class: 's-h', text: heading }));
-    if (!results.length) {
-      scr.append(h('p', { class: 's-empty', text: 'No games match. Try fewer letters or the initials, like “rdr2”.' }));
-      return [zKb];
-    }
-    const [grid, zGrid] = gameGrid(results);
-    scr.append(grid);
-    return [zKb, zGrid];
+    const { heading, els, zone } = searchResults();
+    scr.append(h('div', { class: 's-top' }, field, kb), h('h2', { id: 's-heading', class: 's-h', text: heading }), h('div', { id: 's-results' }, ...els));
+    return zone ? [zKb, zone] : [zKb];
   }
 
   // ---------- game details ----------
   const storeInfo = new Map(); // appid -> details | null
   const storePending = new Set();
+  const storeFailedAt = new Map(); // appid -> time of the last failed fetch (retried after 30 s, #5)
   function loadStoreInfo(g) {
     if (!api || !api.details || storeInfo.has(g.appid) || storePending.has(g.appid)) return;
+    if (Date.now() - (storeFailedAt.get(g.appid) || 0) < 30000) return;
     storePending.add(g.appid);
     api.details(g.appid)
-      .then((d) => storeInfo.set(g.appid, d || null), () => storeInfo.set(g.appid, null))
+      .then((d) => { storeInfo.set(g.appid, d || { none: true }); storeFailedAt.delete(g.appid); }, () => storeFailedAt.set(g.appid, Date.now()))
       .finally(() => {
         storePending.delete(g.appid);
         if (state.tab === 'details' && state.detailsId === g.appid && !state.guideOpen && !lightbox) render();
@@ -684,7 +700,8 @@
 
   function renderDetails(scr, g) {
     loadStoreInfo(g);
-    const info = storeInfo.get(g.appid);
+    const raw = storeInfo.get(g.appid);
+    const info = raw && !raw.none ? raw : null;
     const loading = storePending.has(g.appid);
 
     const installed = isInstalled(g);
@@ -719,7 +736,12 @@
 
     const desc = info && info.description
       ? h('p', { class: 'd-desc', text: info.description })
-      : h('p', { class: 'd-desc muted', text: loading ? 'Loading store details…' : api ? '' : 'Store details (description, screenshots, genres) load in the desktop app.' });
+      : h('p', { class: 'd-desc muted', text:
+        loading ? 'Loading store details…'
+          : !api ? 'Store details (description, screenshots, genres) load in the desktop app.'
+            : storeFailedAt.has(g.appid) ? 'Couldn’t load store details right now. Check your internet connection; they’ll load next time you open this page.'
+              : raw && raw.none ? 'Steam has no store details for this game.'
+                : 'No description available.' });
 
     const rows = [
       ['Developer', info && info.developers.join(', ')],
@@ -876,8 +898,9 @@
   function renderHints() {
     const pad = state.input === 'pad';
     const ps = state.theme === 'pulse';
+    // Symbols match the controller in your hands, whichever style is on screen (#3).
     const G = pad
-      ? (ps ? { ok: '✕', back: '○', x: '□', y: '△', menu: 'PS', tabs: 'L1/R1' } : { ok: 'A', back: 'B', x: 'X', y: 'Y', menu: '☰', tabs: 'LB/RB' })
+      ? (state.padType === 'ps' ? { ok: '✕', back: '○', x: '□', y: '△', menu: 'Options', tabs: 'L1/R1' } : { ok: 'A', back: 'B', x: 'X', y: 'Y', menu: '☰', tabs: 'LB/RB' })
       : { ok: 'Enter', back: 'Esc', x: 'I', y: 'T', menu: 'G', tabs: 'Q / E' };
     let list;
     if (state.modal) {
@@ -906,7 +929,7 @@
   function render() {
     const detailsGame = state.tab === 'details' ? state.games.find((g) => g.appid === state.detailsId) : null;
     if (state.tab === 'details' && !detailsGame) state.tab = 'home';
-    document.body.className = `theme-${state.theme} view-${state.tab}${state.input === 'pad' ? ' pad' : ''}`;
+    document.body.className = `theme-${state.theme} view-${state.tab}${state.input === 'pad' ? ` pad pad-${state.padType}` : ''}`;
     const zTabs = renderTopbar();
     const scr = $('#screen');
     scr.replaceChildren();
@@ -972,7 +995,8 @@
       case 'guide': if (state.guideOpen) closeGuide(); else openGuide(); break;
       case 'prevTab': case 'nextTab': {
         if (state.guideOpen) break;
-        const cur = TABS.indexOf(state.tab);
+        // On a details page, step from the tab it was opened from (#6).
+        const cur = TABS.indexOf(state.tab === 'details' ? state.returnTo : state.tab);
         const step = c === 'nextTab' ? 1 : -1;
         sfx('move');
         setTab(TABS[cur < 0 ? 0 : (cur + step + TABS.length) % TABS.length]);
@@ -1206,6 +1230,10 @@
   addEventListener('blur', disarmPads);
   document.addEventListener('visibilitychange', () => { if (document.hidden) disarmPads(); });
 
+  /** Sony vendor id 054c or a PlayStation name means PlayStation symbols; everything else (Xbox 045e,
+   *  Steam Deck/Controller 28de, generic XInput pads) uses the A/B/X/Y layout. */
+  const padTypeOf = (id) => (/(^|[^0-9a-f])054c([^0-9a-f]|$)|dualsense|dualshock|playstation|sony/i.test(id) ? 'ps' : 'xbox');
+
   function pollPads(t) {
     const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
     if (!windowActive()) {
@@ -1234,7 +1262,10 @@
       if (any) {
         setInput('pad');
         const id = gp.id.toLowerCase();
-        document.body.classList.toggle('pad-ps', /054c|dualsense|dualshock|playstation|wireless controller/.test(id));
+        const type = padTypeOf(id);
+        if (type !== state.padType) { state.padType = type; renderHints(); }
+        document.body.classList.toggle('pad-ps', type === 'ps');
+        document.body.classList.toggle('pad-xbox', type === 'xbox');
       }
     }
     requestAnimationFrame(pollPads);
