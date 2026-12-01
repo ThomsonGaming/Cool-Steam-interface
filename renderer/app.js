@@ -1,9 +1,25 @@
+// renderer/app.js: the whole interface (both console styles), in plain JavaScript.
+//
+// How it fits together:
+//   - state      everything shown on screen (games, current tab, style, dialogs...)
+//   - render()   rebuilds the current screen from `state` (Home, Library, Search, Store, game page...)
+//   - nav        the focus engine: each screen is a list of 'zones' (rows/grids of buttons) that the
+//                D-pad, arrow keys and mouse move between
+//   - command()  what each button does (select, back, game page, style, Guide, tabs...)
+//   - keyboard and gamepad handlers turn presses into nav moves and commands
+//   - window.steamApi (from preload.js) is the only way to reach Steam, files and the network.
+//     In a normal browser it doesn't exist, and the page shows the demo library instead.
+// Everything lives inside one function so nothing leaks into the global scope.
 'use strict';
 (() => {
+  // Bridge to the main process (null in demo mode).
   const api = window.steamApi || null; // present only inside the desktop app
 
   // ---------- helpers ----------
+  // Shorthand for document.querySelector.
   const $ = (s, r = document) => r.querySelector(s);
+  // Creates an element: h('button', { class: 'chip', text: 'Hi' }, child...).
+  // `text` sets textContent, so text from Steam is never treated as HTML; null/false children are skipped.
   function h(tag, attrs, ...kids) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -19,10 +35,13 @@
     }
     return el;
   }
+  // Read/write small settings in localStorage (style, sounds, sort...), prefixed 'csi.'. Never throws.
   const load = (k, d) => { try { const v = localStorage.getItem('csi.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem('csi.' + k, JSON.stringify(v)); } catch { /* ignore */ } };
+  // Keep v between a and b.
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+  // Line icons as SVG paths (24x24). Only these fixed strings are ever put in innerHTML.
   const ICONS = {
     home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
@@ -57,6 +76,7 @@
     trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4"/><path d="M12 13v4M8 21h8M9 17h6v4H9z"/>',
     pad: '<path d="M7 8h10a4 4 0 0 1 4 4.5l-.6 4a2.5 2.5 0 0 1-4.4 1.2L14.5 16h-5L8 17.7a2.5 2.5 0 0 1-4.4-1.2L3 12.5A4 4 0 0 1 7 8z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="12" r=".6" fill="currentColor"/>',
   };
+  // An icon from ICONS, sized by CSS.
   function icon(name, cls = 'ico') {
     const s = document.createElement('span');
     s.className = cls;
@@ -65,6 +85,7 @@
   }
 
   // ---------- state ----------
+  // Everything the interface shows. Changing it and calling render() redraws the screen.
   const state = {
     games: [],
     steamPath: null,
@@ -97,12 +118,15 @@
     storeResults: null, // { q, items } for store search
     storeSearching: false,
   };
+  // Focus zones of the current screen (restored after a dialog or the Guide closes).
   let mainZones = [];
   let lightbox = null; // { shots, i } while a screenshot is open full screen
+  // Order of the tabs for LB/RB (Q/E).
   const TABS = ['home', 'library', 'search', 'store'];
 
   // ---------- sound ----------
   let actx = null;
+  // Tiny synthesized menu sounds (move, select, back, edge, trophy); no audio files needed.
   function sfx(kind) {
     if (!state.sound) return;
     try {
@@ -132,15 +156,20 @@
   }
 
   // ---------- artwork ----------
+  // Steam's art file names on its image servers.
   const ART_FILES = { portrait: 'library_600x900.jpg', hero: 'library_hero.jpg', header: 'header.jpg', logo: 'logo.png' };
+  // Steam image servers, tried in order.
   const CDNS = [
     (id) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/`,
     (id) => `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${id}/`,
   ];
+  // Remembers which address worked for each image, so redraws don't retry broken ones.
   const artCache = new Map(); // key -> working url | null (nothing works)
 
   // Tile sizes in pixels (about 2x the on-screen size, for high-DPI screens).
   const THUMB_WIDTH = { portrait: 360, header: 600 };
+  // Addresses to try for a game's art, best first: local thumbnail, CDN thumbnail (desktop app),
+  // or Steam's cached file and then the CDN (demo mode / backgrounds).
   function artSources(g, kinds, thumb) {
     const out = [];
     for (const k of kinds) {
@@ -156,7 +185,9 @@
     }
     return out;
   }
+  // A stable colour for a game name, so placeholders don't change colour between visits.
   function hue(s) { let x = 0; for (const ch of s) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x % 360; }
+  // Coloured tile with the game's name, used when no art can be loaded.
   function placeholder(g, cls) {
     const H = hue(g.name);
     return h('div', {
@@ -165,6 +196,8 @@
     }, h('span', { text: g.name }));
   }
   /** Image that walks through local cache -> CDNs, then falls back to `fallback()`. */
+  // An <img> that tries each address in `srcs` until one loads, then remembers it.
+  // If none work, it's swapped for `fallback()`.
   function chainImg(key, srcs, cls, alt, fallback, lazy) {
     const known = artCache.get(key);
     if (known === null) return fallback();
@@ -180,10 +213,12 @@
     img.src = list[0];
     return img;
   }
+  // Game art for a tile (thumbnail, lazy-loaded) or the background (full size).
   const art = (g, kinds, cls) => {
     const tile = cls !== 'bg-img';
     return chainImg(`${g.appid}:${kinds.join()}:${tile ? 't' : 'f'}`, artSources(g, kinds, tile), cls, '', () => placeholder(g, cls), tile);
   };
+  // The game's logo image, or its name as text if there's no logo.
   const titleArt = (g, cls) => chainImg(`${g.appid}:logo`, artSources(g, ['logo']), `${cls}-logo`, g.name, () => h('h1', { class: `${cls}-text`, text: g.name }));
 
   // ---------- formatting ----------
@@ -191,11 +226,13 @@
   const validTime = (sec) => Number.isFinite(sec) && sec > 0 && sec <= Date.now() / 1000 + 86400;
   /** Image addresses from outside data: only https, local files, our thumbnails or inline images. */
   const safeImg = (u) => (typeof u === 'string' && /^(https:|file:|csi-thumb:|data:image\/)/i.test(u) ? u : null);
+  // Bytes -> '15.3 GB' / '512 MB' (nothing for unknown sizes).
   function fmtSize(b) {
     if (!(b > 0)) return null;
     const gb = b / 1073741824;
     return gb >= 1 ? `${gb.toFixed(gb >= 100 ? 0 : 1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`;
   }
+  // Unix time -> 'Played 2 h ago' / 'Played yesterday' / a date.
   function fmtAgo(sec) {
     if (!validTime(sec)) return null;
     const d = Date.now() / 1000 - sec;
@@ -208,6 +245,7 @@
   }
   const timeStr = () => new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
+  // All games sorted by 'recent' (last played), 'az' (name) or 'size'.
   function sortedGames(by = state.sort) {
     const list = [...state.games];
     if (by === 'az') list.sort((a, b) => a.name.localeCompare(b.name));
@@ -215,10 +253,12 @@
     else list.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || a.name.localeCompare(b.name));
     return list;
   }
+  // Installed games only, and the game shown in the hero / background.
   const isInstalled = (g) => g.installed !== false;
   const installedGames = (by = 'recent') => sortedGames(by).filter(isInstalled);
   const currentGame = () => state.games.find((g) => g.appid === state.selectedId) || installedGames()[0] || sortedGames('recent')[0] || null;
   const fmtPlaytime = (min) => (!min ? null : min < 60 ? `${min} min played` : `${(min / 60).toFixed(min < 600 ? 1 : 0)} h played`);
+  // Removes Electron's "Error invoking remote method..." prefix so players see just the message.
   const cleanError = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
   /** Adds games the player owns but hasn't installed, and real playtime/last played, from the Steam Web API. */
@@ -239,6 +279,7 @@
   const applyOwned = () => { state.games = mergeOwned(state.localGames, state.acct ? state.acct.owned : []); };
 
   // ---------- Steam actions ----------
+  // Opens a steam:// link through the main process (or a plain link in demo mode).
   function openSteam(url) {
     if (api) return api.open(url).catch((e) => toast('Steam could not be opened: ' + e.message));
     const a = h('a', { href: url });
@@ -246,6 +287,8 @@
     a.click();
     a.remove();
   }
+  // Play (or Install) a game through Steam. Counts towards launcher achievements, then
+  // minimizes the launcher so the game gets focus.
   function launch(g) {
     if (!g) return;
     if (!isInstalled(g)) { toast(`Opening install for ${g.name}`, { icon: 'download' }); openSteam(`steam://install/${g.appid}`); return; }
@@ -258,6 +301,7 @@
     // Get out of the way like a console dashboard does, so the game gets focus (#2).
     if (api && api.minimize) setTimeout(() => api.minimize(), 1500);
   }
+  // Shortcut cards on Home and in the Guide: open a tab in the launcher or a part of the Steam client.
   const QUICK = [
     { icon: 'store', label: 'Store', sub: 'Browse & buy games', tab: 'store' }, // the launcher's own Store tab
     { icon: 'friends', label: 'Friends', sub: 'Chat & invites', url: 'steam://open/friends' },
@@ -268,6 +312,8 @@
 
   // ---------- toast ----------
   let toastTimer;
+  // The small message in the corner. opt: spin (spinner), icon, who (avatar), title, cls (style),
+  // sound, ms (how long it stays).
   function toast(msg, opt = {}) {
     const el = $('#toast');
     el.className = 'toast' + (opt.cls ? ` ${opt.cls}` : '');
@@ -285,6 +331,7 @@
   }
 
   // Notifications (friend alerts, achievements) wait their turn instead of replacing each other.
+  // Queued messages (friend alerts, achievements) shown one after another.
   const toastQueue = [];
   let toastBusy = false;
   function notify(msg, opt = {}) {
@@ -301,6 +348,8 @@
   }
 
   // ---------- launcher achievements: the launcher's own milestones ----------
+  // The launcher's own achievements. `counter` is the progress counter they watch and `goal` how much
+  // is needed. Progress is saved in localStorage ('csi.ach'), so it stays on this PC.
   const LAUNCHER_ACH = [
     { id: 'first-launch', name: 'Press Start', desc: 'Launch a game from the launcher.', goal: 1, counter: 'launches' },
     { id: 'ten-launches', name: 'Regular', desc: 'Launch 10 games.', goal: 10, counter: 'launches' },
@@ -319,6 +368,7 @@
     { id: 'fresh', name: 'Fresh Install', desc: 'Install an update from inside the launcher.', goal: 1, counter: 'updates' },
     { id: 'window-shopper', name: 'Window Shopper', desc: 'Browse the Steam store in the launcher.', goal: 1, counter: 'storeVisits' },
   ];
+  // Saved progress: counters, sets of distinct things seen, and unlock times.
   const achStore = (() => {
     const v = load('ach', null);
     return v && typeof v === 'object' ? { counters: v.counters || {}, sets: v.sets || {}, unlocked: v.unlocked || {} } : { counters: {}, sets: {}, unlocked: {} };
@@ -342,7 +392,9 @@
   }
 
   // ---------- background ----------
+  // The full-screen background: two layers that cross-fade when the selected game changes.
   let bgTimer, bgCurrent = null, bgFlip = 0;
+  // Shows g's art in the background (short delay, so fast scrolling doesn't flash every game).
   function setBackground(g) {
     if (!g || g.appid === bgCurrent) return;
     bgCurrent = g.appid;
@@ -355,6 +407,7 @@
       layers[bgFlip ^ 1].classList.remove('on');
     }, 120);
   }
+  // The focused game becomes the selected one: updates the background (and the Pulse hero).
   function select(g) {
     if (!g) return;
     state.selectedId = g.appid;
@@ -364,14 +417,18 @@
 
   // ---------- focus / navigation engine ----------
   // A screen is a list of zones; each zone is a grid of focusable items.
+  // `zones`: the current screen's zones; `z`/`i`: which zone and item have focus.
+  // Each item is { el, activate, onFocus?, game? }; a zone has items and optional `cols` for grids.
   const nav = {
     zones: [], z: 0, i: 0,
+    // Switch to a new set of zones (new screen, dialog or Guide) and focus `pos`.
     set(zones, pos) {
       // Clear the highlight on whatever was focused before (e.g. behind a dialog or the Guide).
       document.querySelectorAll('.focused').forEach((el) => el.classList.remove('focused'));
       this.zones = zones.filter((z) => z.items.length);
       this.zones.forEach((zone, zi) => zone.items.forEach((it, ii) => {
         it.el.tabIndex = -1;
+        // Mouse: click selects, moving over an item focuses it, right-click on a game opens its page.
         it.el.onclick = () => { this.focus(zi, ii); command('activate'); };
         it.el.onmousemove = () => { if (this.z !== zi || this.i !== ii) this.focus(zi, ii); };
         it.el.oncontextmenu = it.game ? (e) => { e.preventDefault(); openDetails(it.game); } : null;
@@ -379,7 +436,9 @@
       const p = pos || { z: 0, i: 0 };
       this.focus(p.z, p.i, true);
     },
+    // The focused item.
     cur() { const zone = this.zones[this.z]; return zone ? zone.items[this.i] : null; },
+    // Moves the highlight to item i of zone z (clamped to what exists) and scrolls it into view.
     focus(z, i, instant) {
       if (!this.zones.length) return;
       z = clamp(z, 0, this.zones.length - 1);
@@ -393,11 +452,15 @@
       it.el.focus({ preventScroll: true });
       it.el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: instant ? 'auto' : 'smooth' });
       if (it.onFocus) it.onFocus();
+      // Remember where we were on this tab, so coming back restores the focus.
       if (!state.guideOpen && !state.modal) state.pos[state.tab] = { z, i };
     },
     go(z, i) { this.focus(z, i); sfx('move'); },
+    // D-pad / arrow keys. Moves inside a grid by rows and columns; past the edge it moves to the
+    // zone above or below (to where you last were in it). Plays a bump sound at the very edge.
     move(dir) {
       if (lightbox) {
+        // In the full-screen screenshot viewer, left/right flip screenshots.
         const d = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
         if (d) { lightbox.i = (lightbox.i + d + lightbox.shots.length) % lightbox.shots.length; drawShot(); sfx('move'); }
         return;
@@ -405,6 +468,7 @@
       const zone = this.zones[this.z];
       if (!zone) return;
       const n = zone.items.length;
+      // A zone without `cols` is a single row.
       const cols = Math.max(1, typeof zone.cols === 'function' ? zone.cols() : zone.cols || n);
       const i = this.i;
       const c = i % cols;
@@ -424,6 +488,7 @@
     },
   };
   /** Column count of a CSS grid, measured from the rendered layout. */
+  // Counts the items on the first row, so it's right at every window size.
   const gridCols = (container) => () => {
     const kids = container.children;
     if (!kids.length) return 1;
@@ -435,6 +500,7 @@
 
   // ---------- Steam account (#8) ----------
   /** Who is shown in the top bar, Guide and Control center. Never claims "online" unless Steam said so. */
+  // Name, avatar and status for the top bar.
   function identity() {
     const d = state.acct;
     const a = state.account;
@@ -452,6 +518,7 @@
     }
     return { name: 'Player', avatar: null, status: state.demo ? 'Demo library' : 'Not signed in', dot: '' };
   }
+  // Round avatar picture, or the first letter of the name if there's no (safe) picture.
   function avatarEl(cls = 'avatar', who = identity()) {
     const el = h('div', { class: cls });
     const initial = (who.name || 'P').trim().charAt(0).toUpperCase() || 'P';
@@ -464,6 +531,8 @@
   }
   const signedInWithKey = () => !!(state.account && state.account.steamid && state.account.hasKey);
 
+  // Loads the account state, and if signed in with a key, the profile, owned games and friends.
+  // Redraws when done; errors are kept to show in the Account dialog.
   async function refreshAccount(force) {
     if (!api || !api.account) return;
     try { state.account = await api.account.get(); } catch { state.account = null; }
@@ -487,6 +556,7 @@
     softRender();
   }
   /** Re-render after background data arrives, without interrupting the menu or a screenshot. */
+  // Redraw for background updates, but never while the Guide, a screenshot or a game is in front.
   function softRender() { if (!state.guideOpen && !lightbox && !sleeping) render(); }
 
   /** Steam link that joins a friend's game (a lobby or a server), or null. Mirrors joinUrl() in src/account.js. */
@@ -498,9 +568,11 @@
   }
 
   // Friend alerts: a quiet check once a minute that says when friends come online or start a game.
+  // Friend alert settings: in-app alerts on by default; Windows notifications while playing off by default.
   const prefs = { alerts: load('friendAlerts', true), bgAlerts: load('friendAlertsBg', false) };
   let lastFriends = null; // steamid -> { state, playing }
   const rememberFriends = (list) => { lastFriends = new Map((list || []).map((f) => [f.steamid, { state: f.state, playing: f.playing }])); };
+  // Compares the new friends list with the last one: who came online, who started a game.
   function friendEvents(list) {
     const events = [];
     if (lastFriends) {
@@ -515,6 +587,8 @@
     return events;
   }
   const onlineKey = (list) => (list || []).filter((f) => f.state > 0).map((f) => `${f.steamid}:${f.playing || ''}:${f.lobby || ''}`).join(',');
+  // Runs once a minute: fetch friends, show alerts for changes, and refresh the friends row if it changed.
+  // While a game is running it only checks if Windows notifications are switched on.
   async function checkFriends() {
     if (!api || !api.account || !api.account.friends || !signedInWithKey() || !state.acct) return;
     if (sleeping && !(prefs.alerts && prefs.bgAlerts)) return; // nothing to show while a game runs
@@ -539,6 +613,7 @@
   }
 
   /** "Friends online" row (both styles). Returns null when nobody is online. */
+  // The 'Friends online' row: up to 12 friends; selecting one opens the friend dialog (Join / Message / Profile).
   function friendsSection(titleCls) {
     const online = ((state.acct && state.acct.friends) || []).filter((f) => f.state > 0).slice(0, 12);
     if (!online.length) return null;
@@ -557,12 +632,15 @@
   }
 
   /** A banner with a button, shown when Steam privacy settings hide something. */
+  // A yellow note with a button to Steam's privacy settings.
   function privacyNotice(text) {
     const b = h('button', { class: 'chip' }, 'Steam privacy settings');
     return { el: h('div', { class: 'notice' }, icon('info'), h('span', { text }), b), zone: { items: [{ el: b, activate: () => api.account.openWeb('privacy') }] } };
   }
 
   // ---------- top bar ----------
+  // Top bar: (Nexus) profile, tabs, then search / store / menu icons, (Pulse) avatar, and the clock.
+  // Returns its focus zone (always zone 0 on every screen).
   function renderTopbar() {
     const tb = $('#topbar');
     const nexus = state.theme === 'nexus';
@@ -605,6 +683,8 @@
   }
 
   // ---------- PULSE (PS5-inspired) home ----------
+  // Pulse (PS5-inspired) home: a row of square game icons, the selected game's title and
+  // Play/Details/Store/Community buttons, friends online, and Steam shortcut cards.
   function renderPulseHome(scr, games) {
     const row = h('div', { class: 'p-row' });
     const zRow = { items: [] };
@@ -651,6 +731,7 @@
     updatePulseHero(currentGame());
     return [zRow, zAct, ...(friends ? [friends.zone] : []), zCards];
   }
+  // Updates just the big title and info for the selected game (no full redraw while scrolling the row).
   function updatePulseHero(g) {
     const info = $('#p-hero-info');
     if (!info || !g) return;
@@ -659,6 +740,8 @@
   }
 
   // ---------- NEXUS (Xbox-inspired) home ----------
+  // Nexus (Xbox-inspired) home: a big 'Jump back in' tile, smaller recent tiles and 'My games & apps',
+  // friends online, Steam shortcuts, and a grid of recently played games.
   function renderNexusHome(scr, games) {
     const [first, ...rest] = games;
     const row = h('div', { class: 'nx-row' });
@@ -700,6 +783,7 @@
   }
 
   // ---------- library (both styles) ----------
+  // Library: every game in a grid, with Installed/All owned filters (when signed in) and sorting.
   function renderLibrary(scr) {
     const hasOwned = !!(state.acct && state.acct.owned.length);
     const showOwned = hasOwned && state.libFilter === 'owned';
@@ -735,6 +819,7 @@
   }
 
   /** Grid of game tiles; selecting one opens its details page. */
+  // A grid of game tiles; selecting one opens its game page.
   function gameGrid(games) {
     const grid = h('div', { class: 'lib-grid' });
     const zone = { items: [], cols: gridCols(grid) };
@@ -749,8 +834,10 @@
   }
 
   // ---------- search ----------
+  // Lower case, accents removed, punctuation turned into spaces: 'Pokémon: Red' -> 'pokemon red'.
   const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
   /** Ranks games: name starts with query > a word starts with it > contains it > initials ("rdr2", "gtav") / all words. */
+  // Library search, best matches first (see the scores below); without text, recent games.
   function searchGames(q) {
     const nq = norm(q);
     if (!nq) return sortedGames('recent');
@@ -770,6 +857,7 @@
     }
     return hits.sort((a, b) => b[0] - a[0] || (b[1].lastPlayed || 0) - (a[1].lastPlayed || 0)).map((x) => x[1]);
   }
+  // Sets the library search text and updates only the results (not the whole page).
   function setQuery(q) {
     q = q.replace(/^\s+/, '').replace(/\s{2,}/g, ' ').slice(0, 40);
     if (q === state.query) return;
@@ -785,6 +873,7 @@
   const clearQuery = () => (state.tab === 'storesearch' ? setStoreQuery('') : setQuery(''));
 
   /** On-screen keyboard (A–Z, 0–9, space, delete, clear) used by both search screens. */
+  // The on-screen keyboard for controllers (10 columns).
   function searchKeyboard() {
     const kb = h('div', { class: 's-kb' });
     const zKb = { items: [], cols: 10 };
@@ -807,6 +896,7 @@
     h('span', { class: 's-caret' }),
     state.query ? null : h('span', { class: 's-ph', text: 'Search your games' }),
   ].filter(Boolean);
+  // Heading and result tiles for the current library search.
   function searchResults() {
     // Before typing, show recent games rather than drawing the whole library.
     const results = state.query ? searchGames(state.query) : installedGames().slice(0, 30);
@@ -817,6 +907,7 @@
     const [grid, zone] = gameGrid(results);
     return { heading, els: [grid], zone };
   }
+  // Swaps in new results after typing, keeping focus where it was.
   function updateSearch() {
     $('.s-text').replaceChildren(...searchFieldParts());
     const { heading, els, zone } = searchResults();
@@ -827,6 +918,7 @@
     trimMemorySoon();
   }
 
+  // The library Search screen: search box + on-screen keyboard, results below.
   function renderSearch(scr) {
     const field = h('div', { class: 's-field' }, icon('search'), h('span', { class: 's-text' }, ...searchFieldParts()));
     const [kb, zKb] = searchKeyboard();
@@ -838,10 +930,12 @@
 
   // ---------- Steam store (browse in the launcher, buy in Steam) ----------
   const storeGames = new Map(); // appid -> game page data for games you don't own
+  // 1999 + 'USD' -> '$19.99' in the player's own number format.
   const money = (cents, cur) => {
     try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100); } catch { return `${(cents / 100).toFixed(2)} ${cur}`; }
   };
   /** Price tag: "In library", "Free", a discount with the old price, or the price. */
+  // Price label for a store tile or page.
   function priceTag(item) {
     if (state.games.some((g) => g.appid === item.appid)) return h('span', { class: 'price owned' }, icon('check'), 'In library');
     if (item.free || (item.price && item.price.final === 0)) return h('span', { class: 'price' }, 'Free');
@@ -852,6 +946,7 @@
       p.discount && p.initial > p.final ? h('s', { text: money(p.initial, p.currency) }) : null,
       h('strong', { text: money(p.final, p.currency) }));
   }
+  // A wide store tile: banner image, name and price.
   function storeTile(item) {
     const g = { appid: item.appid, name: item.name, art: null };
     const t = h('button', { class: 'store-tile' },
@@ -867,6 +962,7 @@
     storeGames.set(item.appid, g);
     openDetails(g);
   }
+  // Loads the store front lists once (the main process also caches them for 15 minutes).
   async function loadStoreFront(force) {
     if (!api || !api.store || state.storeLoading) return;
     if (state.storeFront && !force) return;
@@ -875,6 +971,7 @@
     state.storeLoading = false;
     if (state.tab === 'store') softRender();
   }
+  // Store title, the note that buying happens in Steam, and the Search / Open Steam Store buttons.
   function storeHeader(scr, zones) {
     const actions = h('div', { class: 'chips' });
     const zone = { items: [] };
@@ -891,6 +988,7 @@
       actions));
     zones.push(zone);
   }
+  // The Store tab: Specials, Top sellers, New releases and Coming soon rows.
   function renderStore(scr) {
     bump('storeVisits', 'store'); // counted once
     const zones = [];
@@ -925,6 +1023,7 @@
   }
   // Store search: results come from Steam's store search, fetched shortly after you stop typing.
   let storeSearchTimer;
+  // Sets the store search text and searches 350 ms after the last key press.
   function setStoreQuery(q) {
     q = q.replace(/^\s+/, '').replace(/\s{2,}/g, ' ').slice(0, 40);
     if (q === state.storeQuery) return;
@@ -945,6 +1044,7 @@
     if (state.tab === 'storesearch' && $('#s-results') && !state.modal && !state.guideOpen) updateStoreSearch();
     else render();
   }
+  // Heading and tiles for the current store search.
   function storeSearchResults() {
     const q = state.storeQuery.trim();
     const r = state.storeResults;
@@ -961,6 +1061,7 @@
     });
     return { heading: `${r.items.length} store results for “${q}”`, els: [grid], zone };
   }
+  // Swaps in new store results, keeping focus where it was.
   function updateStoreSearch() {
     const text = $('.s-text');
     if (!text) return;
@@ -972,6 +1073,7 @@
     nav.set(mainZones, { z: nav.z, i: nav.i });
     trimMemorySoon();
   }
+  // The store search screen (same layout as library search).
   function renderStoreSearch(scr) {
     const field = h('div', { class: 's-field' }, icon('store'), h('span', { class: 's-text' }));
     const [kb, zKb] = searchKeyboard();
@@ -984,9 +1086,11 @@
   }
 
   // ---------- game details ----------
+  // Store details per game page, and fetches in progress.
   const storeInfo = new Map(); // appid -> details | null
   const storePending = new Set();
   const storeFailedAt = new Map(); // appid -> time of the last failed fetch (retried after 30 s, #5)
+  // Fetches store details for a game page once; redraws the page when they arrive.
   function loadStoreInfo(g) {
     if (!api || !api.details || storeInfo.has(g.appid) || storePending.has(g.appid)) return;
     if (Date.now() - (storeFailedAt.get(g.appid) || 0) < 30000) return;
@@ -998,6 +1102,7 @@
         if (state.tab === 'details' && state.detailsId === g.appid && !state.guideOpen && !lightbox) render();
       });
   }
+  // Opens a game page and remembers which tab to go back to.
   function openDetails(g) {
     if (!g) return;
     if (state.tab !== 'details') state.returnTo = state.tab;
@@ -1009,8 +1114,11 @@
     sfx('select');
     render();
   }
+  // Unix time -> 'Nov 24, 2025' (nothing for impossible dates).
   const fmtDate = (sec) => (validTime(sec) ? new Date(sec * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : null);
 
+  // A game page: title art, info chips, description, buttons, screenshots, achievements and information.
+  // Three kinds: installed (Play...), owned but not installed (Install...), and store pages (Buy in Steam...).
   function renderDetails(scr, g) {
     loadStoreInfo(g);
     const raw = storeInfo.get(g.appid);
@@ -1116,8 +1224,10 @@
   }
 
   // Achievements for the signed-in player (Steam Web API)
+  // Achievement results per game, and fetches in progress.
   const achInfo = new Map(); // appid -> result
   const achPending = new Set();
+  // The achievements summary on a game page (progress, last 3 unlocked, 'View all').
   function achievementsBox(g) {
     if (!signedInWithKey() || !api.account) return null;
     if (!achInfo.has(g.appid) && !achPending.has(g.appid)) {
@@ -1149,7 +1259,9 @@
   }
 
   // ---------- achievement lists (a game's Steam achievements, and the launcher's own) ----------
+  // Rarity percentage: one decimal below 1%.
   const pctText = (p) => (p == null ? '' : p < 1 ? `${p.toFixed(1)}%` : `${Math.round(p)}%`);
+  // One achievement row: icon (grey when locked), name, description, progress, rarity and unlock date.
   function achRow(a) {
     const img = safeImg(a.achieved ? a.icon : (a.iconLocked || a.icon));
     const prog = a.progress && !a.achieved ? Math.min(100, Math.round((a.progress.n / a.progress.goal) * 100)) : null;
@@ -1164,6 +1276,8 @@
         h('small', { class: 'muted', text: a.achieved ? (validTime(a.unlockedAt) ? `Unlocked ${fmtDate(a.unlockedAt)}` : 'Unlocked') : 'Locked' })));
   }
   /** Shared list screen: header, filter + sort chips, rows. */
+  // Shared achievement list screen (Steam achievements and launcher achievements):
+  // summary bar, All/Unlocked/Locked filters, sort chips, then the rows.
   function renderAchList(scr, { title, sub, items, sorts, key }) {
     const view = state.achView;
     const counts = { all: items.length, unlocked: items.filter((a) => a.achieved).length, locked: items.filter((a) => !a.achieved).length };
@@ -1197,6 +1311,7 @@
       list.length ? rows : h('p', { class: 's-empty', text: view.filter === 'locked' ? 'Nothing left to unlock. Well done!' : 'No achievements unlocked yet.' }));
     return list.length ? [zChips, zRows] : [zChips];
   }
+  // Opens a game's full achievement list.
   function openAchievements(g) {
     state.achView = { appid: g.appid, filter: load('achFilter', 'all'), sort: load('achSort', 'rarest') };
     state.pos.achievements = null;
@@ -1205,6 +1320,7 @@
     sfx('select');
     render();
   }
+  // A game's Steam achievements (sorted rarest first when rarity is known).
   function renderAchievements(scr, g) {
     const r = achInfo.get(g.appid);
     if (!r || r.status !== 'ok' || !r.list) {
@@ -1221,6 +1337,7 @@
       key: 'ach',
     });
   }
+  // Opens the launcher's own achievements, remembering where to go back to.
   function openTrophies() {
     if (state.tab !== 'trophies') state.trophyReturn = state.tab === 'achievements' ? 'home' : state.tab;
     state.achView = { filter: load('trophyFilter', 'all'), sort: load('trophySort', 'recent') };
@@ -1229,6 +1346,7 @@
     sfx('select');
     render();
   }
+  // The launcher's own achievements, with progress bars for multi-step ones.
   function renderTrophies(scr) {
     const items = LAUNCHER_ACH.map((a) => ({
       name: a.name,
@@ -1240,6 +1358,7 @@
     return renderAchList(scr, { title: 'Launcher achievements', sub: 'Milestones for using Cool Steam Interface. They’re saved on this PC.', items, sorts: [['recent', 'Recent'], ['name', 'Name A–Z']], key: 'trophy' });
   }
 
+  // Full-screen screenshot viewer: open, draw the current one, close.
   function openShot(shots, i) { lightbox = { shots, i }; drawShot(); sfx('select'); bump('shots'); }
   function drawShot() {
     let el = $('#lightbox');
@@ -1258,6 +1377,7 @@
     sfx('back');
   }
 
+  // Shown when no games are found (or none are installed).
   function renderEmpty(scr) {
     const btn = h('button', { class: 'chip active', text: 'Open Steam Store' });
     scr.append(h('div', { class: 'empty' },
@@ -1270,6 +1390,7 @@
   }
 
   // ---------- guide / control center ----------
+  // Guide / Control center entries: account, tabs, recent games, Steam shortcuts and settings.
   function guideItems() {
     const recent = installedGames().slice(0, 3);
     const me = identity();
@@ -1292,6 +1413,7 @@
       { icon: 'power', label: api ? 'Exit to desktop' : 'Close menu', act: () => (api ? api.quit() : closeGuide()) },
     ];
   }
+  // Opens the Guide (Nexus: slides in from the left) or Control center (Pulse: slides up).
   function openGuide(keepFocus) {
     const pulse = state.theme === 'pulse';
     const g = $('#guide');
@@ -1327,6 +1449,7 @@
   }
 
   // ---------- hints ----------
+  // Button hints at the bottom: symbols match the controller in use (A/B/X/Y or ✕/○/□/△) or the keyboard.
   function renderHints() {
     const pad = state.input === 'pad';
     const ps = state.theme === 'pulse';
@@ -1350,6 +1473,7 @@
     $('#hints').replaceChildren(...list.map(([glyph, label, kind]) =>
       h('span', { class: 'hint' }, h('span', { class: `glyph ${pad ? 'pad' : 'key'} g-${kind}`, text: glyph }), label)));
   }
+  // Switches the hints between keyboard and controller when the player changes input.
   function setInput(kind) {
     if (state.input === kind) return;
     state.input = kind;
@@ -1358,6 +1482,8 @@
   }
 
   // ---------- render ----------
+  // Rebuilds the current screen from `state`: top bar, the screen for the current tab, hints,
+  // focus zones (restoring the last position) and the background. Dialogs stay on top.
   function render() {
     const detailsGame = state.tab === 'details' ? (state.games.find((g) => g.appid === state.detailsId) || storeGames.get(state.detailsId)) : null;
     if (state.tab === 'details' && !detailsGame) state.tab = 'home';
@@ -1392,11 +1518,13 @@
   // After the screen changes, let Chromium drop images the old screen used (they're cheap to
   // reload from thumbnails). Without this, browsing a big library keeps growing memory.
   let trimTimer;
+  // Shortly after a screen change, ask Chromium to drop images the old screen used.
   function trimMemorySoon() {
     if (!api || !api.freeMemory) return;
     clearTimeout(trimTimer);
     trimTimer = setTimeout(() => api.freeMemory(), 1500);
   }
+  // Switch tab (Home, Library, Search, Store...).
   function setTab(id) {
     if (state.tab === id) return;
     // A fresh search starts empty; coming back from a game's details keeps what you typed.
@@ -1404,6 +1532,7 @@
     state.tab = id;
     render();
   }
+  // Pulse <-> Nexus.
   function toggleTheme() {
     state.theme = state.theme === 'pulse' ? 'nexus' : 'pulse';
     save('theme', state.theme);
@@ -1414,6 +1543,8 @@
     sfx('select');
   }
 
+  // What each button does, for keyboard, controller and mouse alike:
+  // activate, back, details, search, theme, guide, prevTab, nextTab.
   function command(c) {
     if (lightbox) {
       if (c === 'activate' || c === 'back') closeShot();
@@ -1460,6 +1591,7 @@
   }
 
   // ---------- dialogs: welcome / signing in / account / API key (#8) ----------
+  // Dialogs: welcome, signing-in, key, account, friend, update. Only one at a time.
   function openModal(kind, extra = {}) {
     state.modal = { kind, value: '', error: null, busy: false, ...extra };
     drawModal(false);
@@ -1476,6 +1608,7 @@
     renderHints();
     if (sound) sfx('back');
   }
+  // Builds the dialog's contents for its kind and gives its buttons the focus.
   function drawModal(keepFocus) {
     const m = state.modal;
     let wrap = $('#modal');
@@ -1663,6 +1796,7 @@
   }
   // ---------- updates ----------
   let notifiedUpdate = null;
+  // Asks the main process for the update status and updates an open update dialog.
   async function runUpdateCheck() {
     let r;
     try { r = await api.update.check(); } catch (e) { r = { error: cleanError(e) }; }
@@ -1672,6 +1806,7 @@
     return r;
   }
   /** Quiet check at start-up and every 6 hours: only speaks up when there is something new. */
+  // The quiet check at start-up and every 6 hours.
   async function autoCheckUpdate() {
     if (!api || !api.update || state.modal) return;
     const r = await runUpdateCheck();
@@ -1680,6 +1815,7 @@
       toast(`Update ${r.version} is available. Open the ${state.theme === 'pulse' ? 'Control center' : 'Guide'} to install it.`, { icon: 'download', ms: 7000 });
     }
   }
+  // Downloads the update with a progress bar, then offers Install now.
   async function startUpdateDownload() {
     const m = state.modal;
     m.phase = 'downloading'; m.progress = 0; drawModal(false);
@@ -1703,12 +1839,14 @@
     } finally { off(); }
   }
 
+  // API key text: hexadecimal only, upper case, at most 32 characters.
   function keyInput(v) {
     if (!state.modal || state.modal.kind !== 'key') return;
     state.modal.value = String(v || '').replace(/[^0-9a-f]/gi, '').toUpperCase().slice(0, 32);
     state.modal.error = null;
     drawModal(true);
   }
+  // Checks the key with Steam (via the main process) and saves it.
   async function saveKey() {
     const m = state.modal;
     m.busy = true; m.error = null; drawModal(true);
@@ -1721,6 +1859,7 @@
       if (state.modal === m) { m.busy = false; m.error = cleanError(e); drawModal(true); }
     }
   }
+  // Sign in with Steam, then ask for the API key if there isn't one yet.
   async function doSignIn() {
     if (!api || !api.account) return;
     openModal('signing-in');
@@ -1768,13 +1907,17 @@
   });
 
   // ---------- gamepad (Xbox, DualSense, Steam Deck, etc. via the standard mapping) ----------
+  // Which controller buttons/directions are currently held (for repeat and press detection).
   const held = {};
+  // Held direction: act at once, again after 380 ms, then every 110 ms.
   function repeat(key, on, t, fn) {
     if (!on) { delete held[key]; return; }
     const s = held[key];
     if (!s) { held[key] = { next: t + 380 }; fn(); } else if (t >= s.next) { s.next = t + 110; fn(); }
   }
+  // Button: act only on the moment it goes down.
   function edge(key, on, fn) { if (on && !held[key]) fn(); held[key] = on || undefined; }
+  // Standard gamepad button numbers -> commands (0=A/✕, 1=B/○, 2=X/□, 3=Y/△, 4/5=LB/RB, 8/9=View/Menu, 11=R3, 16=Guide).
   const BUTTONS = { 0: 'activate', 1: 'back', 2: 'details', 3: 'theme', 11: 'search', 4: 'prevTab', 5: 'nextTab', 8: 'guide', 9: 'guide', 16: 'guide' };
   // Controller input only counts while this window is the active, visible one. Otherwise
   // pressing A inside a game running in front of the launcher would also press A here (#2).
@@ -1794,6 +1937,7 @@
    *  Steam Deck/Controller 28de, generic XInput pads) uses the A/B/X/Y layout. */
   const padTypeOf = (id) => (/(^|[^0-9a-f])054c([^0-9a-f]|$)|dualsense|dualshock|playstation|sony/i.test(id) ? 'ps' : 'xbox');
 
+  // Reads all controllers every frame (the browser Gamepad API has no events for buttons).
   function pollPads(t) {
     const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
     if (!windowActive()) {
@@ -1835,6 +1979,7 @@
   // ---------- memory: let go of images while a game is running ----------
   // When the launcher is minimized or covered by a game, clear the screen and Chromium's image
   // cache so the game gets the memory; redraw when the player comes back.
+  // True while the launcher is hidden or minimized (a game is in front).
   let sleeping = false;
   document.addEventListener('visibilitychange', () => {
     if (!api) return;
@@ -1853,6 +1998,7 @@
   });
 
   // ---------- boot ----------
+  // Start-up: load the library, draw, load the account, start the controller loop, friend checks and update checks.
   async function init() {
     let data;
     if (api) {

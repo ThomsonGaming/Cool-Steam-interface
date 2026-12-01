@@ -1,3 +1,9 @@
+/* styles.css: the look of both styles. */
+/*   - "shared": layout and pieces used by both styles */
+/*   - "PULSE" (PS5-inspired): rules starting with .theme-pulse */
+/*   - "NEXUS" (Xbox-inspired): rules starting with .theme-nexus */
+/* The <body> class decides which style applies. Colours that change between styles are CSS variables in :root. */
+/* The highlighted item always has the class .focused (set by the navigation engine in app.js). */
 /* ============ shared ============ */
 :root {
   --fg: #fff;

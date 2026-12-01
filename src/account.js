@@ -15,16 +15,22 @@ const { parseVdf, cleanNumber, cleanTime } = require('./steam');
 // Only https images from Steam are passed on to the UI.
 const httpsUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/i.test(u) ? u : null);
 
+// Steam's OpenID sign-in address. Responses must name exactly this address as their source.
 const STEAM_OPENID = 'https://steamcommunity.com/openid/login';
 const OPENID_NS = 'http://specs.openid.net/auth/2.0';
+// Steam Web API.
 const API_BASE = 'https://api.steampowered.com';
+// A Web API key: 32 hexadecimal characters.
 const KEY_RE = /^[0-9A-F]{32}$/i;
+// A SteamID64 for a person always starts with 7656 and has 17 digits.
 const STEAMID_RE = /^7656\d{13}$/;
+// Steam's personastate numbers 0-6, as words.
 const PERSONA = ['Offline', 'Online', 'Busy', 'Away', 'Snooze', 'Looking to trade', 'Looking to play'];
 
 // ---------- account signed in on this PC ----------
 
 /** Picks the most recent account from Steam's config/loginusers.vdf. */
+// loginusers.vdf lists every account that has signed in to Steam on this PC; MostRecent=1 marks the current one.
 function parseLoginUsers(text) {
   const users = parseVdf(text).users || {};
   const list = Object.entries(users)
@@ -40,6 +46,7 @@ function parseLoginUsers(text) {
   return list[0] || null;
 }
 
+// Name and cached avatar of the account signed in to Steam on this PC (no sign-in needed). Null if none.
 async function localAccount(steamRoot) {
   if (!steamRoot) return null;
   try {
@@ -58,6 +65,8 @@ async function localAccount(steamRoot) {
 
 // ---------- Sign in with Steam (OpenID 2.0) ----------
 
+// Steam's sign-in page address. identifier_select asks Steam to work out who the player is.
+// `returnTo` is where Steam sends the browser afterwards (our one-off local server).
 function openIdLoginUrl(returnTo, realm) {
   const p = new URLSearchParams({
     'openid.ns': OPENID_NS,
@@ -71,6 +80,8 @@ function openIdLoginUrl(returnTo, realm) {
 }
 
 /** Checks the shape of Steam's OpenID response and returns the SteamID64. Throws on anything unexpected. */
+// First check of Steam's answer, before asking Steam to confirm it: it must be a successful sign-in, from
+// Steam's own address, for this exact sign-in, with the important fields signed, and name a valid SteamID64.
 function steamIdFromOpenId(params, expectedReturnTo) {
   const mode = params.get('openid.mode');
   if (mode === 'cancel') throw new Error('Sign-in was cancelled.');
@@ -88,6 +99,8 @@ function steamIdFromOpenId(params, expectedReturnTo) {
 }
 
 /** Asks Steam to confirm the signature (check_authentication). */
+// Second check: send the answer back to Steam (check_authentication) and ask whether it really issued it.
+// This is what stops a forged or replayed answer.
 async function verifyOpenId(params, fetchImpl = fetch) {
   const body = new URLSearchParams();
   for (const [k, v] of params) if (k.startsWith('openid.')) body.set(k, v);
@@ -105,6 +118,7 @@ async function verifyOpenId(params, fetchImpl = fetch) {
   }
 }
 
+// Makes text safe to put inside the small result page shown in the browser.
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /**
@@ -112,14 +126,20 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
  * receives Steam's redirect. Resolves with the verified SteamID64.
  * Returns { promise, cancel }.
  */
+// How it works: start a tiny web server on 127.0.0.1 (this PC only) on a free port, open Steam's
+// sign-in page in the player's browser, and wait for Steam to send the browser back to that server.
+// Gives up after 5 minutes. `done` makes sure the sign-in finishes only once.
 function startSteamSignIn({ openExternal, fetchImpl = fetch, timeoutMs = 5 * 60 * 1000 }) {
   let done = false;
   let finish;
+  // Random value in the return address, so only the answer to *this* sign-in is accepted.
   const nonce = crypto.randomBytes(16).toString('hex');
   let returnTo = '';
+  // Handles the browser being sent back by Steam.
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname !== '/openid/callback') { res.writeHead(404); res.end(); return; }
+    // The small 'Signed in' / 'Sign-in failed' page the player sees in their browser.
     const page = (title, msg, ok) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(`<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title>
@@ -149,6 +169,7 @@ function startSteamSignIn({ openExternal, fetchImpl = fetch, timeoutMs = 5 * 60 
       if (err) reject(err); else resolve(id);
     };
     server.on('error', (e) => finish(e));
+    // Port 0 = let the OS pick a free port; 127.0.0.1 = only reachable from this PC.
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
       returnTo = `http://127.0.0.1:${port}/openid/callback?csi=${nonce}`;
@@ -161,10 +182,14 @@ function startSteamSignIn({ openExternal, fetchImpl = fetch, timeoutMs = 5 * 60 
 // ---------- key storage ----------
 
 /** Keeps the SteamID and the player's API key in <userData>/account.json; the key is encrypted with safeStorage. */
+// The saved account: { steamid, apiKeyEnc, firstRunDone } in account.json.
+// The key is encrypted with the OS (Windows DPAPI via Electron safeStorage) before it is written.
+// If the OS has no encryption, the key is only kept in memory for this session.
 function createAccountStore(file, safeStorage) {
   let data = {};
   let memoryKey = null; // used only when the OS offers no encryption
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { data = {}; }
+  // mode 0o600: on Linux/macOS only this user can read the file.
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
@@ -200,6 +225,8 @@ function createAccountStore(file, safeStorage) {
 
 // ---------- Steam Web API ----------
 
+// Calls one Steam Web API method and returns its JSON. Errors carry a `status` (401 private,
+// 403 bad key or private, 0 no connection, 502 odd reply) and a message a player can understand.
 async function callApi(pathname, params, key, fetchImpl = fetch) {
   const u = new URL(API_BASE + pathname);
   for (const [k, v] of Object.entries({ ...params, key, format: 'json' })) u.searchParams.set(k, String(v));
@@ -225,6 +252,7 @@ async function callApi(pathname, params, key, fetchImpl = fetch) {
   }
 }
 
+// A player or friend from GetPlayerSummaries, in the shape the interface uses. Every field is checked.
 function toProfile(p) {
   const gameId = /^\d{1,10}$/.test(String(p.gameid || '')) ? Number(p.gameid) : null;
   // A joinable lobby (lobbysteamid) or game server (gameserverip) is only reported while the friend's game allows it.
@@ -271,6 +299,7 @@ async function loadFriends(steamid, key, fetchImpl = fetch) {
   }
 }
 
+// Profiles for many Steam IDs. Steam accepts at most 100 per call, so they're fetched in batches.
 async function getSummaries(ids, key, fetchImpl) {
   const out = [];
   for (let i = 0; i < ids.length; i += 100) {
@@ -281,12 +310,15 @@ async function getSummaries(ids, key, fetchImpl) {
 }
 
 /** Throws if Steam rejects the key. */
+// Checks a key's format, then asks Steam for the player's own profile with it. Throws if Steam says no.
 async function validateKey(key, steamid, fetchImpl = fetch) {
   if (!KEY_RE.test(key || '')) throw new Error('A Steam Web API key is 32 letters and numbers (0-9, A-F).');
   await getSummaries([steamid], key, fetchImpl);
 }
 
 /** Profile, owned games and friends. Private parts come back with status 'private' instead of failing. */
+// Everything for the signed-in player at once: profile, owned games and friends.
+// Parts that are private come back with status 'private' instead of failing the whole thing.
 async function loadAccountData(steamid, key, fetchImpl = fetch) {
   const [profiles, owned, friends] = await Promise.allSettled([
     getSummaries([steamid], key, fetchImpl),
