@@ -90,10 +90,16 @@
     libFilter: load('libFilter', 'installed'), // 'installed' | 'owned'
     modal: null, // { kind, ... } while a sign-in / account / key / update dialog is open
     update: null, // result of the last update check
+    storeFront: null, // featured lists for the Store tab
+    storeLoading: false,
+    storeError: null,
+    storeQuery: '',
+    storeResults: null, // { q, items } for store search
+    storeSearching: false,
   };
   let mainZones = [];
   let lightbox = null; // { shots, i } while a screenshot is open full screen
-  const TABS = ['home', 'library', 'search'];
+  const TABS = ['home', 'library', 'search', 'store'];
 
   // ---------- sound ----------
   let actx = null;
@@ -253,7 +259,7 @@
     if (api && api.minimize) setTimeout(() => api.minimize(), 1500);
   }
   const QUICK = [
-    { icon: 'store', label: 'Store', sub: 'Browse & buy games', url: 'steam://store' },
+    { icon: 'store', label: 'Store', sub: 'Browse & buy games', tab: 'store' }, // the launcher's own Store tab
     { icon: 'friends', label: 'Friends', sub: 'Chat & invites', url: 'steam://open/friends' },
     { icon: 'download', label: 'Downloads', sub: 'Updates & installs', url: 'steam://open/downloads' },
     { icon: 'tv', label: 'Big Picture', sub: 'Steam TV mode', url: 'steam://open/bigpicture' },
@@ -311,6 +317,7 @@
     { id: 'trophy-hunter', name: 'Trophy Hunter', desc: 'Open the achievement list of 5 games.', goal: 5, counter: 'achLists' },
     { id: 'perfectionist', name: 'Perfectionist', desc: 'Open a game where you have every achievement.', goal: 1, counter: 'perfect' },
     { id: 'fresh', name: 'Fresh Install', desc: 'Install an update from inside the launcher.', goal: 1, counter: 'updates' },
+    { id: 'window-shopper', name: 'Window Shopper', desc: 'Browse the Steam store in the launcher.', goal: 1, counter: 'storeVisits' },
   ];
   const achStore = (() => {
     const v = load('ach', null);
@@ -570,8 +577,9 @@
       if (api && api.account) zone.items.push({ el: user, activate: () => openModal('account') });
     }
     const tabs = h('nav', { class: 'tabs' });
-    [['home', nexus ? 'Home' : 'Games'], ['library', nexus ? 'My games & apps' : 'Library']].forEach(([id, label]) => {
-      const b = h('button', { class: 'tab' + (state.tab === id ? ' active' : ''), text: label });
+    [['home', nexus ? 'Home' : 'Games'], ['library', nexus ? 'My games & apps' : 'Library'], ['store', 'Store']].forEach(([id, label]) => {
+      const active = state.tab === id || (id === 'store' && state.tab === 'storesearch');
+      const b = h('button', { class: 'tab' + (active ? ' active' : ''), text: label });
       tabs.append(b);
       zone.items.push({ el: b, activate: () => setTab(id) });
     });
@@ -582,9 +590,9 @@
     const search = h('button', { class: 'tb-icon' + (state.tab === 'search' ? ' active' : ''), title: 'Search' }, icon('search'));
     zone.items.push({ el: search, activate: () => setTab('search') });
     right.append(search);
-    const store = h('button', { class: 'tb-icon', title: 'Steam Store' }, icon('store'));
+    const store = h('button', { class: 'tb-icon' + (state.tab === 'store' || state.tab === 'storesearch' ? ' active' : ''), title: 'Store' }, icon('store'));
     const menu = h('button', { class: 'tb-icon', title: nexus ? 'Guide' : 'Control center' }, icon(nexus ? 'menu' : 'settings'));
-    zone.items.push({ el: store, activate: () => openSteam('steam://store') }, { el: menu, activate: () => openGuide() });
+    zone.items.push({ el: store, activate: () => setTab('store') }, { el: menu, activate: () => openGuide() });
     right.append(store, menu);
     if (!nexus) {
       const av = h('button', { class: 'tb-avatar', title: `${me.name} · ${me.status}` }, avatarEl('avatar sm'));
@@ -629,7 +637,7 @@
     QUICK.forEach((q) => {
       const c = h('button', { class: 'p-card' }, icon(q.icon), h('div', {}, h('strong', { text: q.label }), h('small', { text: q.sub })));
       cards.append(c);
-      zCards.items.push({ el: c, activate: () => openSteam(q.url) });
+      zCards.items.push({ el: c, activate: () => (q.tab ? setTab(q.tab) : openSteam(q.url)) });
     });
 
     const friends = friendsSection('p-section-title');
@@ -675,7 +683,7 @@
     QUICK.forEach((q) => {
       const b = h('button', { class: 'nx-qbtn' }, icon(q.icon), h('strong', { text: q.label }));
       quick.append(b);
-      zQuick.items.push({ el: b, activate: () => openSteam(q.url) });
+      zQuick.items.push({ el: b, activate: () => (q.tab ? setTab(q.tab) : openSteam(q.url)) });
     });
 
     const grid = h('div', { class: 'nx-grid' });
@@ -770,8 +778,29 @@
     if (state.tab === 'search' && $('#s-results') && !state.modal && !state.guideOpen) updateSearch();
     else render();
   }
-  const typeChar = (c) => setQuery(state.query + c);
-  const delChar = () => setQuery(state.query.slice(0, -1));
+  // Typing goes to whichever search box is on screen: the library's or the store's.
+  const typeChar = (c) => (state.tab === 'storesearch' ? setStoreQuery(state.storeQuery + c) : setQuery(state.query + c));
+  const delChar = () => (state.tab === 'storesearch' ? setStoreQuery(state.storeQuery.slice(0, -1)) : setQuery(state.query.slice(0, -1)));
+  const currentQuery = () => (state.tab === 'storesearch' ? state.storeQuery : state.query);
+  const clearQuery = () => (state.tab === 'storesearch' ? setStoreQuery('') : setQuery(''));
+
+  /** On-screen keyboard (A–Z, 0–9, space, delete, clear) used by both search screens. */
+  function searchKeyboard() {
+    const kb = h('div', { class: 's-kb' });
+    const zKb = { items: [], cols: 10 };
+    const keys = [...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => ({ label: c.toUpperCase(), act: () => typeChar(c) }));
+    keys.push(
+      { icon: 'space', title: 'Space', act: () => typeChar(' ') },
+      { icon: 'backspace', title: 'Delete', act: delChar },
+      { icon: 'x', title: 'Clear', act: clearQuery },
+    );
+    keys.forEach((k) => {
+      const b = h('button', { class: 's-key', title: k.title || null }, k.icon ? icon(k.icon) : k.label);
+      kb.append(b);
+      zKb.items.push({ el: b, activate: k.act });
+    });
+    return [kb, zKb];
+  }
 
   const searchFieldParts = () => [
     h('span', { class: 's-query', text: state.query }),
@@ -800,22 +829,157 @@
 
   function renderSearch(scr) {
     const field = h('div', { class: 's-field' }, icon('search'), h('span', { class: 's-text' }, ...searchFieldParts()));
-    const kb = h('div', { class: 's-kb' });
-    const zKb = { items: [], cols: 10 };
-    const keys = [...'abcdefghijklmnopqrstuvwxyz0123456789'].map((c) => ({ label: c.toUpperCase(), act: () => typeChar(c) }));
-    keys.push(
-      { icon: 'space', title: 'Space', act: () => typeChar(' ') },
-      { icon: 'backspace', title: 'Delete', act: delChar },
-      { icon: 'x', title: 'Clear', act: () => setQuery('') },
-    );
-    keys.forEach((k) => {
-      const b = h('button', { class: 's-key', title: k.title || null }, k.icon ? icon(k.icon) : k.label);
-      kb.append(b);
-      zKb.items.push({ el: b, activate: k.act });
-    });
+    const [kb, zKb] = searchKeyboard();
 
     const { heading, els, zone } = searchResults();
     scr.append(h('div', { class: 's-top' }, field, kb), h('h2', { id: 's-heading', class: 's-h', text: heading }), h('div', { id: 's-results' }, ...els));
+    return zone ? [zKb, zone] : [zKb];
+  }
+
+  // ---------- Steam store (browse in the launcher, buy in Steam) ----------
+  const storeGames = new Map(); // appid -> game page data for games you don't own
+  const money = (cents, cur) => {
+    try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }).format(cents / 100); } catch { return `${(cents / 100).toFixed(2)} ${cur}`; }
+  };
+  /** Price tag: "In library", "Free", a discount with the old price, or the price. */
+  function priceTag(item) {
+    if (state.games.some((g) => g.appid === item.appid)) return h('span', { class: 'price owned' }, icon('check'), 'In library');
+    if (item.free || (item.price && item.price.final === 0)) return h('span', { class: 'price' }, 'Free');
+    if (!item.price) return null;
+    const p = item.price;
+    return h('span', { class: 'price' + (p.discount ? ' sale' : '') },
+      p.discount ? h('span', { class: 'disc', text: `−${p.discount}%` }) : null,
+      p.discount && p.initial > p.final ? h('s', { text: money(p.initial, p.currency) }) : null,
+      h('strong', { text: money(p.final, p.currency) }));
+  }
+  function storeTile(item) {
+    const g = { appid: item.appid, name: item.name, art: null };
+    const t = h('button', { class: 'store-tile' },
+      h('div', { class: 'store-art-box' }, safeImg(item.image) ? h('img', { class: 'store-art', src: item.image, alt: '', loading: 'lazy', draggable: 'false' }) : art(g, ['header'], 'store-art')),
+      h('div', { class: 'store-meta' }, h('strong', { text: item.name }), priceTag(item)));
+    return t;
+  }
+  /** Games you own open their normal page; others open a store page with a Buy button. */
+  function openStoreItem(item) {
+    const owned = state.games.find((g) => g.appid === item.appid);
+    if (owned) return openDetails(owned);
+    const g = { appid: item.appid, name: item.name, installed: false, store: true, size: 0, art: null, price: item.price, free: item.free };
+    storeGames.set(item.appid, g);
+    openDetails(g);
+  }
+  async function loadStoreFront(force) {
+    if (!api || !api.store || state.storeLoading) return;
+    if (state.storeFront && !force) return;
+    state.storeLoading = true; state.storeError = null;
+    try { state.storeFront = await api.store.front(); } catch (e) { state.storeError = cleanError(e); }
+    state.storeLoading = false;
+    if (state.tab === 'store') softRender();
+  }
+  function storeHeader(scr, zones) {
+    const actions = h('div', { class: 'chips' });
+    const zone = { items: [] };
+    [
+      { label: 'Search the store', icon: 'search', act: () => setTab('storesearch') },
+      { label: 'Open Steam Store', icon: 'external', act: () => openSteam('steam://store') },
+    ].forEach((b) => {
+      const el = h('button', { class: 'chip' }, icon(b.icon), b.label);
+      actions.append(el);
+      zone.items.push({ el, activate: b.act });
+    });
+    scr.append(h('div', { class: 'lib-head store-head' },
+      h('div', {}, h('h1', { class: 'lib-title', text: 'Steam Store' }), h('p', { class: 'muted', text: 'Prices from Steam for your region. You buy and pay in Steam itself.' })),
+      actions));
+    zones.push(zone);
+  }
+  function renderStore(scr) {
+    bump('storeVisits', 'store'); // counted once
+    const zones = [];
+    storeHeader(scr, zones);
+    if (!api || !api.store) {
+      scr.append(h('p', { class: 's-empty', text: 'The store loads in the desktop app.' }));
+      return zones;
+    }
+    if (!state.storeFront && !state.storeError) loadStoreFront();
+    if (state.storeError) {
+      const retry = h('button', { class: 'chip active' }, icon('refresh'), 'Try again');
+      scr.append(h('div', { class: 'notice' }, icon('info'), h('span', { text: state.storeError }), retry));
+      zones.push({ items: [{ el: retry, activate: () => { state.storeError = null; loadStoreFront(true); render(); } }] });
+      return zones;
+    }
+    if (!state.storeFront) {
+      scr.append(h('p', { class: 's-empty' }, h('span', { class: 'spinner' }), ' Loading the store…'));
+      return zones;
+    }
+    for (const sec of state.storeFront.sections) {
+      const row = h('div', { class: 'store-row' });
+      const zone = { items: [] };
+      sec.items.forEach((item) => {
+        const t = storeTile(item);
+        row.append(t);
+        zone.items.push({ el: t, activate: () => openStoreItem(item) });
+      });
+      scr.append(h('h2', { class: 's-h', text: sec.title }), row);
+      zones.push(zone);
+    }
+    return zones;
+  }
+  // Store search: results come from Steam's store search, fetched shortly after you stop typing.
+  let storeSearchTimer;
+  function setStoreQuery(q) {
+    q = q.replace(/^\s+/, '').replace(/\s{2,}/g, ' ').slice(0, 40);
+    if (q === state.storeQuery) return;
+    state.storeQuery = q;
+    clearTimeout(storeSearchTimer);
+    if (q.trim().length >= 2 && api && api.store) {
+      state.storeSearching = true;
+      storeSearchTimer = setTimeout(async () => {
+        let items = [];
+        let error = null;
+        try { items = (await api.store.search(q)).items; } catch (e) { error = cleanError(e); }
+        if (state.storeQuery !== q) return; // the player kept typing
+        state.storeResults = { q, items, error };
+        state.storeSearching = false;
+        if (state.tab === 'storesearch') updateStoreSearch();
+      }, 350);
+    } else { state.storeSearching = false; state.storeResults = null; }
+    if (state.tab === 'storesearch' && $('#s-results') && !state.modal && !state.guideOpen) updateStoreSearch();
+    else render();
+  }
+  function storeSearchResults() {
+    const q = state.storeQuery.trim();
+    const r = state.storeResults;
+    if (q.length < 2) return { heading: 'Type at least 2 letters to search the Steam store', els: [], zone: null };
+    if (state.storeSearching || !r || r.q !== state.storeQuery) return { heading: 'Searching the store…', els: [], zone: null };
+    if (r.error) return { heading: 'Couldn’t search the store', els: [h('p', { class: 's-empty', text: r.error })], zone: null };
+    if (!r.items.length) return { heading: `No store results for “${q}”`, els: [], zone: null };
+    const grid = h('div', { class: 'store-grid' });
+    const zone = { items: [], cols: gridCols(grid) };
+    r.items.forEach((item) => {
+      const t = storeTile(item);
+      grid.append(t);
+      zone.items.push({ el: t, activate: () => openStoreItem(item) });
+    });
+    return { heading: `${r.items.length} store results for “${q}”`, els: [grid], zone };
+  }
+  function updateStoreSearch() {
+    const text = $('.s-text');
+    if (!text) return;
+    text.replaceChildren(h('span', { class: 's-query', text: state.storeQuery }), h('span', { class: 's-caret' }), state.storeQuery ? null : h('span', { class: 's-ph', text: 'Search the Steam store' }));
+    const { heading, els, zone } = storeSearchResults();
+    $('#s-heading').textContent = heading;
+    $('#s-results').replaceChildren(...els);
+    mainZones = [mainZones[0], mainZones[1], ...(zone ? [zone] : [])];
+    nav.set(mainZones, { z: nav.z, i: nav.i });
+    trimMemorySoon();
+  }
+  function renderStoreSearch(scr) {
+    const field = h('div', { class: 's-field' }, icon('store'), h('span', { class: 's-text' }));
+    const [kb, zKb] = searchKeyboard();
+    scr.append(h('div', { class: 's-top' }, field, kb), h('h2', { id: 's-heading', class: 's-h' }), h('div', { id: 's-results' }));
+    const { heading, els, zone } = storeSearchResults();
+    field.querySelector('.s-text').append(h('span', { class: 's-query', text: state.storeQuery }), h('span', { class: 's-caret' }), state.storeQuery ? null : h('span', { class: 's-ph', text: 'Search the Steam store' }));
+    scr.querySelector('#s-heading').textContent = heading;
+    scr.querySelector('#s-results').append(...els);
     return zone ? [zKb, zone] : [zKb];
   }
 
@@ -854,18 +1018,28 @@
     const loading = storePending.has(g.appid);
 
     const installed = isInstalled(g);
+    const forSale = !!g.store; // a store page for a game you don't own
+    const price = (info && info.price) || g.price || null;
+    const free = (info && info.isFree) || g.free;
     const chips = [
-      installed ? 'Installed' : 'Not installed',
-      fmtSize(g.size),
-      fmtPlaytime(g.playtime),
-      fmtAgo(g.lastPlayed) || 'Not played yet',
+      forSale ? (info && info.comingSoon ? 'Coming soon' : 'Not in your library') : installed ? 'Installed' : 'Not installed',
+      // play history only makes sense for games in your library
+      forSale ? null : fmtSize(g.size),
+      forSale ? null : fmtPlaytime(g.playtime),
+      forSale ? null : fmtAgo(g.lastPlayed) || 'Not played yet',
       ...(info ? info.genres.slice(0, 3) : []),
     ].filter(Boolean).map((t) => h('span', { class: 'd-chip', text: t }));
     if (info && info.metacritic) chips.push(h('span', { class: 'd-chip score', text: `Metacritic ${info.metacritic}` }));
+    if (forSale) { const tag = priceTag({ appid: g.appid, price, free }); if (tag) chips.unshift(h('span', { class: 'd-chip price-chip' }, tag)); }
 
     const actions = h('div', { class: 'd-actions' });
     const zAct = { items: [], cols: gridCols(actions) };
-    (installed ? [
+    // Buying happens in Steam: the launcher opens the game's page in the Steam client.
+    const buyLabel = info && info.comingSoon ? 'Wishlist in Steam' : free ? 'Get it free in Steam' : price ? `Buy in Steam · ${money(price.final, price.currency)}` : 'View in Steam Store';
+    (forSale ? [
+      { label: buyLabel, icon: 'store', cls: 'primary', act: () => { toast('Opening the Steam store. Finish your purchase there.', { icon: 'store', ms: 4000 }); openSteam(`steam://store/${g.appid}`); } },
+      { label: 'Community', icon: 'friends', url: `steam://url/GameHub/${g.appid}` },
+    ] : installed ? [
       { label: 'Play', icon: 'play', cls: 'primary', act: () => launch(g) },
       { label: 'Open in Steam', icon: 'external', url: `steam://nav/games/details/${g.appid}` },
       { label: 'Store page', icon: 'store', url: `steam://store/${g.appid}` },
@@ -898,7 +1072,7 @@
       ['Release date', info && info.releaseDate],
       ['Size on disk', fmtSize(g.size)],
       ['Playtime', fmtPlaytime(g.playtime)],
-      ['Last played', fmtDate(g.lastPlayed) || 'Never'],
+      ['Last played', forSale ? null : fmtDate(g.lastPlayed) || 'Never'],
       ['Last updated', fmtDate(g.lastUpdated)],
       ['Install location', g.library],
       ['App ID', String(g.appid)],
@@ -922,7 +1096,7 @@
       body.append(h('section', {}));
     }
     const side = h('section', {});
-    const ach = achievementsBox(g);
+    const ach = forSale ? null : achievementsBox(g);
     if (ach) {
       side.append(h('h2', { class: 'd-h', text: 'Achievements' }), ach.el);
       if (ach.zone) zones.push(ach.zone);
@@ -1105,7 +1279,7 @@
       { icon: 'grid', label: 'Library', act: () => { closeGuide(); setTab('library'); } },
       { icon: 'search', label: 'Search', act: () => { closeGuide(); setTab('search'); } },
       ...recent.map((g) => ({ game: g, label: g.name, sub: fmtAgo(g.lastPlayed) || 'Ready to play', act: () => { closeGuide(); launch(g); } })),
-      ...QUICK.slice(0, 3).map((q) => ({ icon: q.icon, label: q.label, act: () => openSteam(q.url) })),
+      ...QUICK.slice(0, 3).map((q) => ({ icon: q.icon, label: q.label, act: () => { if (q.tab) { closeGuide(); setTab(q.tab); } else openSteam(q.url); } })),
       { icon: 'trophy', label: 'Launcher achievements', sub: `${Object.keys(achStore.unlocked).length} of ${LAUNCHER_ACH.length} unlocked`, act: () => { closeGuide(); openTrophies(); } },
       { icon: 'theme', label: `Style: ${state.theme === 'pulse' ? 'Pulse' : 'Nexus'}`, sub: 'Switch console style', act: () => toggleTheme() },
       ...(api && api.update ? [{
@@ -1164,7 +1338,7 @@
     if (state.modal) {
       list = [[G.ok, 'Select', 'ok'], [G.back, 'Close', 'back']];
       if (state.modal.kind === 'key' && !pad) list.unshift(['0–9 A–F', 'Type key', 'type'], ['Ctrl+V', 'Paste', 'type']);
-    } else if (state.tab === 'search' && !pad && !state.guideOpen) {
+    } else if ((state.tab === 'search' || state.tab === 'storesearch') && !pad && !state.guideOpen) {
       // letters type into the search box, so only show keys that still do something
       list = [['Type', 'Search', 'type'], [G.ok, 'Select', 'ok'], ['⌫', 'Delete', 'del'], [G.back, 'Back', 'back']];
     } else {
@@ -1185,7 +1359,7 @@
 
   // ---------- render ----------
   function render() {
-    const detailsGame = state.tab === 'details' ? state.games.find((g) => g.appid === state.detailsId) : null;
+    const detailsGame = state.tab === 'details' ? (state.games.find((g) => g.appid === state.detailsId) || storeGames.get(state.detailsId)) : null;
     if (state.tab === 'details' && !detailsGame) state.tab = 'home';
     const achGame = state.tab === 'achievements' && state.achView ? state.games.find((g) => g.appid === state.achView.appid) : null;
     if (state.tab === 'achievements' && !achGame) state.tab = 'home';
@@ -1196,10 +1370,12 @@
     scr.className = `screen view-${state.tab}`;
     scr.scrollTop = 0;
     let zones;
-    if (!state.games.length || (state.tab === 'home' && !installedGames().length)) zones = renderEmpty(scr);
+    if ((!state.games.length && !['store', 'storesearch', 'details', 'trophies'].includes(state.tab)) || (state.tab === 'home' && !installedGames().length)) zones = renderEmpty(scr);
     else if (state.tab === 'details') zones = renderDetails(scr, detailsGame);
     else if (state.tab === 'achievements') zones = renderAchievements(scr, achGame);
     else if (state.tab === 'trophies') zones = renderTrophies(scr);
+    else if (state.tab === 'store') zones = renderStore(scr);
+    else if (state.tab === 'storesearch') zones = renderStoreSearch(scr);
     else if (state.tab === 'search') zones = renderSearch(scr);
     else if (state.tab === 'library') zones = renderLibrary(scr);
     else if (state.theme === 'pulse') zones = renderPulseHome(scr, installedGames());
@@ -1255,6 +1431,7 @@
         else if (state.tab === 'details') { sfx('back'); setTab(state.returnTo || 'home'); }
         else if (state.tab === 'achievements') { sfx('back'); state.tab = 'details'; render(); }
         else if (state.tab === 'trophies') { sfx('back'); setTab(state.trophyReturn || 'home'); }
+        else if (state.tab === 'storesearch') { sfx('back'); setTab('store'); }
         else if (state.tab !== 'home') { sfx('back'); setTab('home'); }
         else sfx('edge');
         break;
@@ -1270,7 +1447,8 @@
       case 'prevTab': case 'nextTab': {
         if (state.guideOpen) break;
         // On a details page, step from the tab it was opened from (#6).
-        const base = state.tab === 'details' || state.tab === 'achievements' ? state.returnTo : state.tab === 'trophies' ? state.trophyReturn : state.tab;
+        let base = state.tab === 'details' || state.tab === 'achievements' ? state.returnTo : state.tab === 'trophies' ? state.trophyReturn : state.tab;
+        if (base === 'storesearch') base = 'store';
         const cur = TABS.indexOf(base);
         const step = c === 'nextTab' ? 1 : -1;
         sfx('move');
@@ -1573,9 +1751,9 @@
       if (/^[0-9a-f]$/i.test(k)) { keyInput(state.modal.value + k); e.preventDefault(); setInput('keyboard'); return; }
       if (k === 'Backspace') { keyInput(state.modal.value.slice(0, -1)); e.preventDefault(); return; }
     }
-    const typing = state.tab === 'search' && !state.guideOpen && !state.modal && !lightbox && !e.ctrlKey && !e.metaKey && !e.altKey;
+    const typing = (state.tab === 'search' || state.tab === 'storesearch') && !state.guideOpen && !state.modal && !lightbox && !e.ctrlKey && !e.metaKey && !e.altKey;
     if (typing && k.length === 1) { typeChar(k.toLowerCase()); e.preventDefault(); setInput('keyboard'); return; }
-    if (typing && k === 'Backspace' && state.query) { delChar(); e.preventDefault(); return; }
+    if (typing && k === 'Backspace' && currentQuery()) { delChar(); e.preventDefault(); return; }
     if (dirs[k]) nav.move(dirs[k]);
     else if (k === '/' || k === 's' || k === 'S' || ((e.ctrlKey || e.metaKey) && (k === 'f' || k === 'F'))) command('search');
     else if (k === 'i' || k === 'I') command('details');

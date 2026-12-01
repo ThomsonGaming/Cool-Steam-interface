@@ -5,7 +5,7 @@ const path = require('path');
 const { scanSteamLibrary, findSteamRoot } = require('./src/steam');
 const account = require('./src/account');
 const updater = require('./src/updater');
-const { fetchAppDetails } = require('./src/store');
+const { fetchAppDetails, fetchStoreFront, searchStore } = require('./src/store');
 
 // csi-thumb:// serves small copies of game art for tiles, so the UI doesn't keep hundreds of
 // full-size (600x900) covers decoded in memory. Must be registered before the app is ready.
@@ -99,6 +99,10 @@ function registerThumbProtocol() {
 }
 
 ipcMain.handle('steam:details', (_e, appid) => fetchAppDetails(appid));
+
+// The Store tab: featured lists and store search (buying happens in Steam itself).
+ipcMain.handle('store:front', () => fetchStoreFront());
+ipcMain.handle('store:search', (_e, term) => searchStore(term));
 
 ipcMain.handle('steam:open', async (_e, url) => {
   if (typeof url !== 'string' || !STEAM_URL.test(url)) throw new Error('Blocked URL');

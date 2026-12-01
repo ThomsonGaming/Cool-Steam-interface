@@ -4,6 +4,10 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 contextBridge.exposeInMainWorld('steamApi', {
   library: () => ipcRenderer.invoke('steam:library'),
   details: (appid) => ipcRenderer.invoke('steam:details', appid),
+  store: {
+    front: () => ipcRenderer.invoke('store:front'),
+    search: (term) => ipcRenderer.invoke('store:search', term),
+  },
   open: (url) => ipcRenderer.invoke('steam:open', url),
   quit: () => ipcRenderer.invoke('app:quit'),
   minimize: () => ipcRenderer.invoke('app:minimize'),

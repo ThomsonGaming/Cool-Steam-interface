@@ -309,6 +309,28 @@ body.pad-ps .glyph.pad.g-y { background: #31c48d; }
 .rarity.r-uncommon { background: #2fa36b; color: #fff; }
 @media (max-width: 760px) { .ach-list { grid-template-columns: 1fr; } }
 
+/* ---------- store ---------- */
+.store-head { align-items: flex-end; }
+.store-head p { margin: 6px 0 0; }
+.store-head .chip { display: inline-flex; align-items: center; gap: 8px; }
+.store-head .chip .ico { width: 18px; height: 18px; }
+.store-row { display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; padding: 8px; margin: -8px -8px 10px; }
+.store-row::-webkit-scrollbar { display: none; }
+.store-row .store-tile { flex: none; width: 300px; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.store-tile { display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; background: rgba(255, 255, 255, 0.07); transition: transform 0.15s, box-shadow 0.15s, outline-color 0.15s; width: 100%; min-width: 0; }
+.store-art-box { aspect-ratio: 460 / 215; overflow: hidden; background: #1a1f30; }
+.store-art { width: 100%; height: 100%; object-fit: cover; display: block; }
+.store-meta { display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-height: 48px; }
+.store-meta strong { flex: 1; min-width: 0; font-weight: 500; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.price { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; white-space: nowrap; flex: none; }
+.price strong { font-weight: 600; flex: none; }
+.price s { color: var(--muted); font-size: 12px; }
+.price .disc { background: #4c9a2a; color: #d9ff9e; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+.price.owned { color: #7ed957; font-weight: 600; }
+.price.owned .ico { width: 16px; height: 16px; }
+.d-chip.price-chip { background: rgba(0, 0, 0, 0.45); }
+
 /* =====================================================================
    PULSE — PS5-inspired: deep blue, square icon row, big title, pills
    ===================================================================== */
@@ -391,6 +413,8 @@ body.theme-pulse { background: #061033; }
 
 .theme-pulse .ach-row.focused { background: rgba(255, 255, 255, 0.16); box-shadow: 0 0 0 3px #fff; transform: scale(1.015); }
 .theme-pulse .chip.ach-all.focused { box-shadow: 0 0 0 3px #fff, 0 0 0 7px rgba(255, 255, 255, 0.22); transform: scale(1.04); }
+
+.theme-pulse .store-tile.focused { transform: scale(1.04); box-shadow: 0 0 0 3px #fff, 0 12px 30px rgba(0, 0, 0, 0.5); }
 
 /* Pulse "control center": slides up from the bottom */
 .theme-pulse .guide {
@@ -509,6 +533,9 @@ body.theme-nexus { background: #101010; }
 .theme-nexus .ach-row.focused { outline-color: #fff; background: rgba(60, 60, 60, 0.95); }
 .theme-nexus .ach-icon { border-radius: 4px; }
 .theme-nexus .friend-join { border-radius: 4px; background: var(--nx-green-hi); }
+
+.theme-nexus .store-tile { border-radius: 6px; outline: 3px solid transparent; outline-offset: 3px; background: rgba(40, 40, 40, 0.85); }
+.theme-nexus .store-tile.focused { outline-color: #fff; transform: scale(1.03); }
 
 /* Nexus guide: slides in from the left */
 .theme-nexus .guide {
