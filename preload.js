@@ -8,6 +8,16 @@ contextBridge.exposeInMainWorld('steamApi', {
   quit: () => ipcRenderer.invoke('app:quit'),
   minimize: () => ipcRenderer.invoke('app:minimize'),
   clipboardText: () => ipcRenderer.invoke('app:clipboardText'),
+  update: {
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onProgress: (cb) => {
+      const handler = (_e, p) => cb(p);
+      ipcRenderer.on('update:progress', handler);
+      return () => ipcRenderer.removeListener('update:progress', handler);
+    },
+  },
   account: {
     get: () => ipcRenderer.invoke('account:get'),
     signIn: () => ipcRenderer.invoke('account:signIn'),

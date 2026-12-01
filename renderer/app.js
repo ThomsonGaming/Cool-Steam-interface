@@ -85,7 +85,8 @@
     acctLoading: false,
     acctError: null,
     libFilter: load('libFilter', 'installed'), // 'installed' | 'owned'
-    modal: null, // { kind, ... } while a sign-in / account / key dialog is open
+    modal: null, // { kind, ... } while a sign-in / account / key / update dialog is open
+    update: null, // result of the last update check
   };
   let mainZones = [];
   let lightbox = null; // { shots, i } while a screenshot is open full screen
@@ -858,6 +859,12 @@
       ...recent.map((g) => ({ game: g, label: g.name, sub: fmtAgo(g.lastPlayed) || 'Ready to play', act: () => { closeGuide(); launch(g); } })),
       ...QUICK.slice(0, 3).map((q) => ({ icon: q.icon, label: q.label, act: () => openSteam(q.url) })),
       { icon: 'theme', label: `Style: ${state.theme === 'pulse' ? 'Pulse' : 'Nexus'}`, sub: 'Switch console style', act: () => toggleTheme() },
+      ...(api && api.update ? [{
+        icon: 'download',
+        label: state.update && state.update.available ? `Update to ${state.update.version}` : 'Check for updates',
+        sub: state.update && state.update.available ? 'New version available' : state.update && state.update.current ? `Version ${state.update.current}` : '',
+        act: () => { closeGuide(); openModal('update'); },
+      }] : []),
       { icon: state.sound ? 'sound' : 'mute', label: `Sounds: ${state.sound ? 'On' : 'Off'}`, act: () => { state.sound = !state.sound; save('sound', state.sound); openGuide(true); } },
       { icon: 'power', label: api ? 'Exit to desktop' : 'Close menu', act: () => (api ? api.quit() : closeGuide()) },
     ];
@@ -1108,6 +1115,53 @@
         { label: 'Open Steam key page', icon: 'external', act: () => api.account.openWeb('apikey') },
         { label: 'Cancel', act: () => closeModal(true) },
       ]));
+    } else if (m.kind === 'update') {
+      const u = state.update || {};
+      if (!m.phase) { m.phase = 'checking'; runUpdateCheck(); }
+      if (m.phase === 'checking') {
+        body = [h('div', { class: 'm-hero' }, h('span', { class: 'spinner big' })), h('h1', { text: 'Checking for updates…' }), buttonRow([{ label: 'Close', act: () => closeModal(true) }])];
+      } else if (m.phase === 'error') {
+        body = [
+          h('h1', { text: 'Couldn’t check for updates' }),
+          h('p', { class: 'm-error', text: m.error || u.error || 'Unknown error' }),
+          u.current ? h('p', { class: 'muted', text: `You have version ${u.current}.` }) : null,
+          buttonRow([{ label: 'Try again', icon: 'refresh', cls: 'primary', act: () => { m.phase = null; m.error = null; drawModal(false); } }, { label: 'Close', act: () => closeModal(true) }]),
+        ];
+      } else if (m.phase === 'downloading') {
+        const pct = Math.round((m.progress || 0) * 100);
+        body = [
+          h('h1', { text: `Downloading ${u.version}…` }),
+          h('div', { class: 'ach-bar upd-bar' }, h('span', { style: { width: `${pct}%` } })),
+          h('p', { class: 'muted', text: `${pct}%${u.size ? ` of ${fmtSize(u.size)}` : ''}` }),
+          buttonRow([{ label: 'Hide', act: () => closeModal(true) }]),
+        ];
+      } else if (m.phase === 'ready') {
+        body = [
+          h('div', { class: 'm-hero' }, icon('check', 'ico big')),
+          h('h1', { text: `Version ${u.version} is ready to install` }),
+          h('p', { text: 'Cool Steam Interface will close and the installer will open. Your settings and sign-in are kept.' }),
+          buttonRow([{ label: 'Install now', icon: 'download', cls: 'primary', act: () => api.update.install() }, { label: 'Later', act: () => closeModal(true) }]),
+        ];
+      } else if (u.available) {
+        body = [
+          h('h1', { text: `Version ${u.version} is available` }),
+          h('p', { class: 'muted', text: `You have version ${u.current}.${u.published ? ` Released ${u.published}.` : ''}` }),
+          u.notes ? h('p', { class: 'upd-notes', text: u.notes }) : null,
+          u.canInstall ? null : h('p', { class: 'm-note' }, icon('info'), 'Updates install from the installed Windows app. You can also download the new setup file from the project page.'),
+          err,
+          buttonRow([
+            u.canInstall ? { label: `Download and install${u.size ? ` (${fmtSize(u.size)})` : ''}`, icon: 'download', cls: 'primary', act: startUpdateDownload } : null,
+            { label: 'Later', act: () => closeModal(true) },
+          ]),
+        ];
+      } else {
+        body = [
+          h('div', { class: 'm-hero' }, icon('check', 'ico big')),
+          h('h1', { text: 'You’re up to date' }),
+          h('p', { class: 'muted', text: `Version ${u.current}` }),
+          buttonRow([{ label: 'Close', cls: 'primary', act: () => closeModal(true) }]),
+        ];
+      }
     } else {
       // account
       const d = state.acct;
@@ -1146,6 +1200,48 @@
     nav.set(zones, pos);
     renderHints();
   }
+  // ---------- updates ----------
+  let notifiedUpdate = null;
+  async function runUpdateCheck() {
+    let r;
+    try { r = await api.update.check(); } catch (e) { r = { error: cleanError(e) }; }
+    state.update = { ...(state.update || {}), ...r };
+    const m = state.modal;
+    if (m && m.kind === 'update' && m.phase === 'checking') { m.phase = r.error ? 'error' : 'done'; m.error = r.error || null; drawModal(false); }
+    return r;
+  }
+  /** Quiet check at start-up and every 6 hours: only speaks up when there is something new. */
+  async function autoCheckUpdate() {
+    if (!api || !api.update || state.modal) return;
+    const r = await runUpdateCheck();
+    if (r.available && notifiedUpdate !== r.version) {
+      notifiedUpdate = r.version;
+      toast(`Update ${r.version} is available. Open the ${state.theme === 'pulse' ? 'Control center' : 'Guide'} to install it.`, { icon: 'download', ms: 7000 });
+    }
+  }
+  async function startUpdateDownload() {
+    const m = state.modal;
+    m.phase = 'downloading'; m.progress = 0; drawModal(false);
+    const off = api.update.onProgress((p) => {
+      m.progress = p;
+      if (state.modal === m) {
+        const bar = $('.upd-bar span'); const t = $('.modal .muted');
+        if (bar) bar.style.width = `${Math.round(p * 100)}%`;
+        if (t) t.textContent = `${Math.round(p * 100)}%${state.update.size ? ` of ${fmtSize(state.update.size)}` : ''}`;
+      }
+    });
+    try {
+      await api.update.download();
+      m.phase = 'ready';
+      if (state.modal === m) drawModal(false);
+      else { state.modal = null; openModal('update', { phase: 'ready' }); }
+    } catch (e) {
+      m.phase = 'done'; m.error = cleanError(e);
+      if (state.modal === m) drawModal(false);
+      else toast(`Update download failed: ${cleanError(e)}`, { ms: 6000 });
+    } finally { off(); }
+  }
+
   function keyInput(v) {
     if (!state.modal || state.modal.kind !== 'key') return;
     state.modal.value = String(v || '').replace(/[^0-9a-f]/gi, '').toUpperCase().slice(0, 32);
@@ -1292,6 +1388,10 @@
     if (api && api.account) {
       await refreshAccount();
       if (state.account && !state.account.firstRunDone && !state.account.steamid) openModal('welcome');
+    }
+    if (api && api.update) {
+      setTimeout(autoCheckUpdate, 4000);
+      setInterval(autoCheckUpdate, 6 * 60 * 60 * 1000);
     }
     requestAnimationFrame(pollPads);
     setInterval(() => document.querySelectorAll('.clock').forEach((c) => { c.textContent = timeStr(); }), 15000);

@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, shell, safeStorage, clipboard } = require('
 const path = require('path');
 const { scanSteamLibrary, findSteamRoot } = require('./src/steam');
 const account = require('./src/account');
+const updater = require('./src/updater');
 const { fetchAppDetails } = require('./src/store');
 
 // Only steam:// links are allowed out of the UI.
@@ -131,6 +132,38 @@ ipcMain.handle('account:achievements', async (_e, appid) => {
 ipcMain.handle('account:openWeb', async (_e, page) => {
   if (!Object.prototype.hasOwnProperty.call(WEB_PAGES, page)) throw new Error('Blocked URL');
   await shell.openExternal(WEB_PAGES[page]);
+});
+
+// ---------- updates ----------
+let lastUpdate = null; // result of the last successful check
+let downloadedInstaller = null;
+// Installing replaces the Windows install, so it's only offered in the installed Windows app.
+const canInstallUpdates = () => app.isPackaged && process.platform === 'win32';
+
+ipcMain.handle('update:check', async () => {
+  try {
+    lastUpdate = await updater.checkForUpdate(app.getVersion());
+    return { ...lastUpdate, canInstall: canInstallUpdates() };
+  } catch (e) {
+    return { current: app.getVersion(), error: e.message, canInstall: canInstallUpdates() };
+  }
+});
+
+ipcMain.handle('update:download', async (e) => {
+  if (!lastUpdate || !lastUpdate.available) throw new Error('There is no update to download.');
+  if (!canInstallUpdates()) throw new Error('Updates can only be installed in the installed Windows app.');
+  downloadedInstaller = await updater.downloadUpdate(lastUpdate, path.join(app.getPath('temp'), 'cool-steam-interface-update'), {
+    onProgress: (p) => { if (!e.sender.isDestroyed()) e.sender.send('update:progress', p); },
+  });
+  return { ready: true };
+});
+
+ipcMain.handle('update:install', () => {
+  if (!downloadedInstaller || !canInstallUpdates()) throw new Error('No downloaded update to install.');
+  // The installer closes this app itself if it's still running, then offers to launch the new version.
+  const { spawn } = require('child_process');
+  spawn(downloadedInstaller, [], { detached: true, stdio: 'ignore' }).unref();
+  setTimeout(() => app.quit(), 300);
 });
 
 // Reads clipboard text for the "Paste" button (controller users can't press Ctrl+V).
