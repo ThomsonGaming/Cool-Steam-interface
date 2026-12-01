@@ -16,7 +16,7 @@ It reads the games you have installed in Steam, uses the artwork Steam already d
 
 ## Download (Windows)
 
-**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.1.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/claude/ps5-xbox-interfaces-dh98wz/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.1.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
+**[⬇ Download Cool-Steam-Interface-Setup-0.1.0-beta.1.exe](https://github.com/ThomsonGaming/Cool-Steam-interface/raw/main/downloads/Cool-Steam-Interface-Setup-0.1.0-beta.1.exe)** (Windows 10/11, 64-bit, 85 MB). Double-click it to install.
 
 Builds may also appear on the [Releases page](https://github.com/ThomsonGaming/Cool-Steam-interface/releases):
 
